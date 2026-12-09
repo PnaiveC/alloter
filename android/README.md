@@ -10,9 +10,9 @@
 .\gradlew.bat :app:testReleaseUnitTest :app:lintRelease :app:assembleRelease
 ```
 
-在 macOS 或 Linux 上使用 `./gradlew`。Gradle 输出到 `app/build/outputs/apk/release/app-release.apk`。本次侧载交付包位于仓库根目录的 `artifacts/alloter-v1.2.0-android.apk`。
+在 macOS 或 Linux 上使用 `./gradlew`。Gradle 输出到 `app/build/outputs/apk/release/app-release.apk`。本次侧载交付包位于仓库根目录的 `artifacts/alloter-v1.2.1-android.apk`。
 
-构建配置使用本机 Android 调试签名。覆盖安装需要使用与旧 APK 相同的签名私钥。本次交付包使用原签名证书，版本号为 1.2.0（`versionCode=3`）。
+构建配置使用本机 Android 调试签名。覆盖安装需要使用与旧 APK 相同的签名私钥。本次交付包使用原签名证书，版本号为 1.2.1（`versionCode=4`）。
 
 - [数据兼容约定](../docs/DESIGN.md)
 - [包体积与测试记录](../docs/TESTING.md)

@@ -4,6 +4,8 @@ import android.app.AlertDialog
 import android.content.res.ColorStateList
 import android.graphics.drawable.RippleDrawable
 import android.text.InputType
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.Gravity
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -14,12 +16,15 @@ internal fun MainActivity.renderEditor() {
     addModes()
     val area = scrollBody()
     val draft = state.drafts[mode] ?: TaskDraft.example(mode, today)
+    fun currentDraft() = state.drafts[draft.mode] ?: draft
     val last = draft.start.plusDays(if (mode == Mode.DAILY) 7 else 6)
     val overview = card(palette)
     overview.addView(detail("${draft.start.year}年${draft.start.shortDate()}—${last.shortDate()}"))
     val active = state.active(mode)
     val summary = active?.let { TaskSummary(it, today) }
     val metrics = row()
+    val targetFormat = java.text.NumberFormat.getIntegerInstance().apply { isGroupingUsed = false }
+    val targetTotal = title(targetFormat.format(draft.players.sumOf { parseQuota(it.quota) ?: 0 }), 24)
     val values = listOf(
         "理论总额度" to STOCK_PER_SLOT * draft.personalLimit,
         "目标总额度" to draft.players.sumOf { parseQuota(it.quota) ?: 0 },
@@ -28,7 +33,8 @@ internal fun MainActivity.renderEditor() {
     values.forEachIndexed { index, (name, value) ->
         metrics.weighted(column().apply {
             addView(detail(name))
-            addView(title(value.toString(), 24).apply { if (index == 0) setTextColor(palette.item(0)) })
+            addView(if (index == 1) targetTotal
+                else title(value.toString(), 24).apply { if (index == 0) setTextColor(palette.item(0)) })
         })
     }
     overview.addView(metrics)
@@ -44,10 +50,10 @@ internal fun MainActivity.renderEditor() {
     val dates = row()
     dates.weighted(button(if (mode == Mode.DAILY) "修改起始日期" else "选择自然周") {
         pickDate(draft.start) {
-            edit(draft.copy(start = if (draft.mode == Mode.WEEKLY) draft.mode.normalize(it) else it))
+            edit(currentDraft().copy(start = if (draft.mode == Mode.WEEKLY) draft.mode.normalize(it) else it))
         }
     })
-    if (mode == Mode.WEEKLY) dates.weighted(button("沿用上周配置") { previousWeek(draft) })
+    if (mode == Mode.WEEKLY) dates.weighted(button("沿用上周配置") { previousWeek(currentDraft()) })
     if (active != null && mode == Mode.DAILY) {
         dates.weighted(button("查看已保存方案") { show(MainActivity.Screen.RESULT) })
     }
@@ -60,13 +66,13 @@ internal fun MainActivity.renderEditor() {
     val items = card(palette)
     items.addView(row().apply {
         addView(title("道具配置"), LinearLayout.LayoutParams(0, -2, 1f))
-        addView(button("添加道具") { editItem(draft, null) })
+        addView(button("添加道具") { editItem(currentDraft(), null) })
     })
     draft.items.forEachIndexed { index, item ->
         val amount = (parseQuota(item.weight) ?: 0) * draft.mode.slots * STOCK_PER_SLOT
         items.addView(editorRow(
             item.name.ifBlank { "未命名道具" }, "单份 ${item.weight} 额度  ·  每时段 5 份", amount.toString(), index
-        ) { editItem(draft, item) })
+        ) { editItem(currentDraft(), item) })
     }
     area.addCard(items)
 
@@ -77,7 +83,7 @@ internal fun MainActivity.renderEditor() {
                 Strategy.entries.map { it.title }.toTypedArray(), draft.strategy.ordinal
             ) { dialog, index ->
                 dialog.dismiss()
-                edit(draft.copy(strategy = Strategy.entries[index]))
+                edit(currentDraft().copy(strategy = Strategy.entries[index]))
             }.setNegativeButton("取消", null).show()
         })
     })
@@ -85,25 +91,51 @@ internal fun MainActivity.renderEditor() {
     val people = card(palette)
     people.addView(row().apply {
         addView(title("人员目标"), LinearLayout.LayoutParams(0, -2, 1f))
-        addView(button("添加玩家") { editPlayer(draft, null) })
+        addView(button("添加玩家") {
+            val current = currentDraft()
+            val id = (current.players.maxOfOrNull { it.id } ?: 0) + 1
+            edit(current.copy(players = current.players + PlayerInput(id, "", "1")))
+        })
     })
     people.addView(detail(if (draft.personalLimit == 0L) "添加道具后可设置目标额度"
         else "个人目标范围  1–${draft.personalLimit}"))
+    people.addView(row().apply {
+        weighted(detail("玩家名称"))
+        addView(detail("目标额度"), dp(92), -2)
+        addView(android.view.View(this@renderEditor), dp(54), 1)
+    })
     draft.players.forEach { player ->
-        val valid = parseQuota(player.quota)?.let { it in 1..draft.personalLimit } == true
-        people.addView(editorRow(player.name.ifBlank { "未命名玩家" },
-            if (valid) "" else "请调整目标额度", player.quota.ifBlank { "未填写" }) { editPlayer(draft, player) })
+        val name = field("玩家名称", player.name)
+        val quota = field("目标额度", player.quota, numeric = true)
+        fun savePlayer() {
+            val current = currentDraft()
+            val next = current.copy(players = current.players.map {
+                if (it.id == player.id) it.copy(name = name.text.toString(), quota = quota.text.toString()) else it
+            })
+            targetTotal.text = targetFormat.format(next.players.sumOf { parseQuota(it.quota) ?: 0 })
+            edit(next, redraw = false)
+        }
+        name.observeEdit(::savePlayer)
+        quota.observeEdit(::savePlayer)
+        people.addView(row().apply {
+            weighted(name)
+            addView(quota, dp(92), -2)
+            addView(button("删除") {
+                val current = currentDraft()
+                edit(current.copy(players = current.players.filterNot { it.id == player.id }))
+            }.apply { contentDescription = "删除玩家 ${player.name}" })
+        })
     }
     area.addCard(people)
     body.addView(button("生成分配方案", true) {
-        runCatching { draft.configuration() }.onSuccess { generate(it) }
+        runCatching { currentDraft().configuration() }.onSuccess { generate(it) }
             .onFailure { message(it.message ?: "配置无效") }
     }, -1, -2)
 }
 
 internal fun MainActivity.copyTask(task: Task, start: LocalDate? = null) {
     val draft = task.config.copyDraft(LocalDate.now())
-    confirm("复制配置？", "当前${draft.mode.title}草稿将载入复制的配置，请核对后生成新方案。", "载入配置") {
+    confirm("复制配置？", "当前${modeName(draft.mode)}草稿将载入复制的配置，请核对后生成新方案。", "载入配置") {
         mode = draft.mode
         screen = MainActivity.Screen.EDITOR
         edit(if (start == null) draft else draft.copy(start = start))
@@ -116,7 +148,7 @@ private fun MainActivity.previousWeek(draft: TaskDraft) {
         0 -> message("上个自然周没有已保存任务")
         1 -> copyTask(choices.first(), draft.start)
         else -> AlertDialog.Builder(this).setTitle("选择上周任务")
-            .setItems(choices.map { it.displayName() }.toTypedArray()) { _, index -> copyTask(choices[index], draft.start) }
+            .setItems(choices.map { it.displayName(this) }.toTypedArray()) { _, index -> copyTask(choices[index], draft.start) }
             .show()
     }
 }
@@ -148,34 +180,12 @@ private fun MainActivity.editItem(draft: TaskDraft, item: ItemInput?) {
     }
 }
 
-private fun MainActivity.editPlayer(draft: TaskDraft, player: PlayerInput?) {
-    val name = field("玩家名称", player?.name.orEmpty())
-    val quota = field("目标额度（1–${draft.personalLimit}）", player?.quota.orEmpty(), true)
-    val remove = player?.let { entry ->
-        { confirm("删除玩家？", entry.name, "删除") {
-            edit(draft.copy(players = draft.players.filterNot { it.id == entry.id }))
-        } }
-    }
-    editDialog(if (player == null) "添加玩家" else "编辑玩家", name, quota, remove) {
-        val target = parseQuota(quota.text.toString())
-        val display = name.text.toString().trim()
-        when {
-            display.isEmpty() || draft.players.any { it.id != player?.id && it.name.trim() == display } -> {
-                name.error = "请填写唯一的玩家名称"
-                false
-            }
-            target == null || target !in 1..draft.personalLimit -> {
-                quota.error = "请输入 1 至 ${draft.personalLimit} 的整数"
-                false
-            }
-            else -> {
-                val next = PlayerInput(player?.id ?: ((draft.players.maxOfOrNull { it.id } ?: 0) + 1), display, target.toString())
-                edit(draft.copy(players = if (player == null) draft.players + next
-                    else draft.players.map { if (it.id == player.id) next else it }))
-                true
-            }
-        }
-    }
+private fun EditText.observeEdit(update: () -> Unit) {
+    addTextChangedListener(object : TextWatcher {
+        override fun beforeTextChanged(value: CharSequence?, start: Int, count: Int, after: Int) = Unit
+        override fun onTextChanged(value: CharSequence?, start: Int, before: Int, count: Int) = update()
+        override fun afterTextChanged(value: Editable?) = Unit
+    })
 }
 
 private fun MainActivity.editorRow(

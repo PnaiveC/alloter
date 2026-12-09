@@ -37,13 +37,17 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import java.time.LocalDate
+import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 class OverlayService : Service() {
     companion object {
         internal const val TASK_ID = "dev.alloter.app.TASK_ID"
+        internal const val AUTOMATIC = "dev.alloter.app.AUTOMATIC"
+        internal const val LAST_DAILY_TASK = "lastDailyTask"
         internal var onTaskChanged: (() -> Unit)? = null
+        internal var onIssueSaved: (() -> Unit)? = null
     }
 
     private val prefs by lazy { getSharedPreferences(OVERLAY_PREFS, Context.MODE_PRIVATE) }
@@ -83,6 +87,8 @@ class OverlayService : Service() {
     private var touching = false
     private var redrawPending = false
     private var panelScroll: ScrollView? = null
+    private var saving = false
+    private val writer = Executors.newSingleThreadExecutor()
 
     private val dates = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) = requestDraw()
@@ -113,9 +119,12 @@ class OverlayService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        val automatic = intent?.getBooleanExtra(AUTOMATIC, false) == true
+        if (automatic && root != null) return START_NOT_STICKY
         try {
             startForeground(12, notification())
             taskId = intent?.getStringExtra(TASK_ID) ?: taskId
+            if (automatic) expanded = true
             if (Settings.canDrawOverlays(this) && refreshTask()) requestDraw() else stopSelf()
         } catch (error: RuntimeException) {
             Log.w("AlloterOverlay", "Unable to start foreground overlay", error)
@@ -190,27 +199,34 @@ class OverlayService : Service() {
             if (expanded) palette.card else palette.accent,
             if (expanded) 16 else 24
         )
-        params.width = minOf(dp(if (expanded) 300 else 58), bounds.width())
+        params.width = if (expanded) minOf(dp(224), maxOf(1, bounds.width() * 56 / 100))
+            else minOf(dp(48), bounds.width())
+        val heightLimit = if (expanded) {
+            (bounds.width().toLong() * bounds.height() / (5L * params.width))
+                .coerceIn(1, bounds.height().toLong()).toInt()
+        } else bounds.height()
         try {
             if (expanded) {
                 panel(layout, saved)
             } else {
                 layout.setPadding(0, 0, 0, 0)
                 val weekly = saved.config.mode == Mode.WEEKLY
-                val bubble = label(if (weekly) "周" else "D${day + 1}", 17, palette.onAccent, true).apply {
+                val bubble = label(if (weekly) "周" else saved.config.mode.dayLabel(day, saved.config.start),
+                    17, palette.onAccent, true).apply {
                     gravity = Gravity.CENTER
                 }
-                drag(bubble, if (weekly) "按周任务，展开浮窗" else "第 ${day + 1} 天，展开浮窗") {
+                val dayTitle = if (weekly) modeName(Mode.WEEKLY) else saved.config.weekday(day)
+                drag(bubble, "$dayTitle，展开浮窗") {
                     expanded = true
                     requestDraw()
                 }
-                layout.addView(bubble, LinearLayout.LayoutParams(-1, dp(48)))
+                layout.addView(bubble, LinearLayout.LayoutParams(-1, dp(44)))
             }
             layout.measure(
                 View.MeasureSpec.makeMeasureSpec(params.width, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(bounds.height(), View.MeasureSpec.AT_MOST)
+                View.MeasureSpec.makeMeasureSpec(heightLimit, View.MeasureSpec.AT_MOST)
             )
-            params.height = layout.measuredHeight.coerceIn(1, bounds.height())
+            params.height = layout.measuredHeight.coerceIn(1, heightLimit)
             clamp(
                 bounds.left + ((bounds.width() - params.width) * positionX).roundToInt(),
                 bounds.top + ((bounds.height() - params.height) * positionY).roundToInt()
@@ -219,6 +235,9 @@ class OverlayService : Service() {
                 windows.addView(layout, params)
                 root = layout
             } else windows.updateViewLayout(layout, params)
+            if (saved.config.mode == Mode.DAILY && prefs.getString(LAST_DAILY_TASK, null) != saved.id) {
+                prefs.edit().putString(LAST_DAILY_TASK, saved.id).apply()
+            }
         } catch (error: Exception) {
             Log.w("AlloterOverlay", "Unable to display overlay", error)
             if (root == null && Settings.canDrawOverlays(this)) {
@@ -231,15 +250,48 @@ class OverlayService : Service() {
     private fun panel(layout: LinearLayout, saved: Task) {
         val config = saved.config
         val today = LocalDate.now()
-        layout.setPadding(dp(10), dp(6), dp(10), dp(8))
+        layout.setPadding(dp(6), dp(4), dp(6), dp(5))
         val bar = row()
-        val header = label(config.mode.title, 15, palette.text, true)
-        header.gravity = Gravity.CENTER_VERTICAL
+        if (config.mode == Mode.DAILY) bar.addView(button("‹", "上一天") {
+            day = (day + config.mode.slots - 1) % config.mode.slots
+            select()
+        }, dp(30), dp(36))
+        val heading = if (config.mode == Mode.DAILY) config.weekday(day) else modeName(config.mode)
+        val header = label(heading, 14, if (config.current(day, today)) palette.item(0) else palette.text, true)
+        header.gravity = Gravity.CENTER
+        header.maxLines = 1
+        header.ellipsize = TextUtils.TruncateAt.END
         drag(header, "拖动分配查询面板") { }
-        bar.addView(header, LinearLayout.LayoutParams(0, dp(42), 1f))
-        bar.addView(button("−", "收起浮窗") { expanded = false; requestDraw() }, dp(42), dp(42))
-        bar.addView(button("×", "关闭浮窗") { stopSelf() }, dp(42), dp(42))
+        header.contentDescription = "$heading${if (config.current(day, today)) "，今天" else ""}，拖动面板"
+        bar.addView(header, LinearLayout.LayoutParams(0, dp(36), 1f))
+        if (config.mode == Mode.DAILY) bar.addView(button("›", "下一天") {
+            day = (day + 1) % config.mode.slots
+            select()
+        }, dp(30), dp(36))
+        bar.addView(button("−", "收起浮窗") { expanded = false; requestDraw() }, dp(30), dp(36))
+        bar.addView(button("×", "关闭浮窗") { stopSelf() }, dp(30), dp(36))
         layout.addView(bar)
+
+        if (config.items.size > 1) {
+            val choices = row()
+            for ((index, item) in config.items.withIndex()) {
+                val control = button(itemMark(index), item.name) {
+                    type = index
+                    select()
+                }
+                control.setTextColor(palette.item(index))
+                if (index == type) {
+                    control.background = background(palette.tint, 8)
+                    control.isSelected = true
+                }
+                choices.addView(control, dp(34), dp(32))
+            }
+            layout.addView(HorizontalScrollView(windowContext).apply {
+                isHorizontalScrollBarEnabled = false
+                addView(choices)
+                post { scrollTo(choices.getChildAt(type).left - width / 3, 0) }
+            })
+        }
 
         val content = LinearLayout(windowContext).apply { orientation = LinearLayout.VERTICAL }
         val offset = panelScroll?.scrollY ?: 0
@@ -251,53 +303,7 @@ class OverlayService : Service() {
         panelScroll = scroll
         layout.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         scroll.post { scroll.scrollTo(0, offset) }
-        content.addView(label(
-            "${config.period()} · ${if (config.imported) "旧版" else saved.id.take(6)}", 12, palette.subdued
-        ))
-
-        if (config.mode == Mode.DAILY) {
-            val days = row()
-            days.addView(button("‹", "上一天") {
-                day = (day + config.mode.slots - 1) % config.mode.slots
-                select()
-            }, dp(44), dp(42))
-            val date = config.slotDate(day)?.let { " · ${it.shortDate()}" }.orEmpty()
-            val marker = if (config.current(day, today)) " · 今天" else ""
-            val selectedDay = label("第 ${day + 1} 天$date$marker", 14, palette.text, true)
-            selectedDay.gravity = Gravity.CENTER
-            days.addView(selectedDay, LinearLayout.LayoutParams(0, dp(42), 1f))
-            days.addView(button("›", "下一天") { day = (day + 1) % config.mode.slots; select() }, dp(44), dp(42))
-            content.addView(days)
-            if (marker.isEmpty() && config.current(config.initialSlot(today), today)) {
-                content.addView(label("今天 · ${today.shortDate()}", 12, palette.subdued))
-            }
-        } else if (config.current(0, today)) {
-            content.addView(label("本周 · 今天 ${today.shortDate()}", 12, palette.subdued))
-        }
-
-        val choices = row()
-        for ((index, item) in config.items.withIndex()) {
-            val control = button(itemMark(index), item.name) {
-                type = index
-                select()
-            }
-            control.setTextColor(palette.item(index))
-            if (index == type) {
-                control.background = background(palette.tint, 8)
-                control.isSelected = true
-            }
-            choices.addView(control, dp(46), dp(42))
-        }
-        content.addView(HorizontalScrollView(windowContext).apply {
-            addView(choices)
-            post { scrollTo(choices.getChildAt(type).left - width / 3, 0) }
-        })
         val item = config.items[type]
-        content.addView(label("${item.name} · 单份 ${item.weight}", 14, palette.item(type), true).apply {
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
-            setPadding(dp(8), dp(6), dp(8), dp(4))
-        })
 
         val names = config.players.associate { it.id to it.name }
         val recipients = saved.schedule.recipients(day, item.id)
@@ -309,19 +315,47 @@ class OverlayService : Service() {
                 ellipsize = TextUtils.TruncateAt.END
                 gravity = Gravity.CENTER_VERTICAL
             }
-            val status = recipient.status(config, today)
-            val amount = label(if (config.start == null) "1 份" else "1 份 · ${status.title}", 12,
-                if (status == IssueStatus.EXPIRED) palette.alert else palette.subdued).apply {
+            val amount = label("1 份", 12, palette.subdued).apply {
                 gravity = Gravity.CENTER_VERTICAL
             }
             line.addView(name, LinearLayout.LayoutParams(0, -1, 1f))
             line.addView(amount, LinearLayout.LayoutParams(-2, -1))
-            content.addView(line, -1, dp(32))
+            content.addView(line, -1, dp(29))
+        }
+        val completed = recipients.isNotEmpty() && recipients.all { it.issuedOn != null }
+        val footer = if (completed) "已完成" else "分配完成"
+        layout.addView(button(footer, footer) { complete(saved, day, item.id) }.apply {
+            textSize = 14f
+            isEnabled = !saving && !completed && recipients.isNotEmpty() && config.current(day, today)
+            setTextColor(if (isEnabled) palette.onAccent else palette.subdued)
+            background = background(if (isEnabled) palette.accent else palette.tint, 8)
+        }, -1, dp(36))
+    }
+
+    private fun complete(saved: Task, slot: Int, itemId: Long) {
+        if (saving) return
+        saving = true
+        requestDraw()
+        writer.execute {
+            val result = runCatching {
+                files.update { it.completeIssue(saved.id, saved.revision, slot, itemId, LocalDate.now()) }
+            }
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                saving = false
+                if (result.isSuccess) onIssueSaved?.invoke()
+                if (root != null) {
+                    result.onFailure {
+                        Toast.makeText(this, it.message ?: "保存失败，请重试", Toast.LENGTH_SHORT).show()
+                    }
+                    if (refreshTask()) requestDraw()
+                }
+            }
         }
     }
 
     private fun select() {
         val config = task?.config ?: return
+        panelScroll = null
         prefs.edit().apply {
             if (config.start == null) putInt("overlayDay", day)
             putInt(if (config.mode == Mode.WEEKLY) "weeklyItem" else "overlayItem", type)
@@ -430,6 +464,7 @@ class OverlayService : Service() {
             textSize = 17f
             contentDescription = description
             setTextColor(palette.text)
+            stateListAnimator = null
             setPadding(0, 0, 0, 0)
             minWidth = 0
             minimumWidth = 0
@@ -451,6 +486,7 @@ class OverlayService : Service() {
 
     override fun onDestroy() {
         onTaskChanged = null
+        writer.shutdown()
         unregisterReceiver(dates)
         appOps.stopWatchingMode(onPermission)
         handler.removeCallbacksAndMessages(null)

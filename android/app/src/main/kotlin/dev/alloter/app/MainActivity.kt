@@ -16,6 +16,7 @@ import android.view.Gravity
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.widget.LinearLayout
+import android.widget.EditText
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.Toast
@@ -44,6 +45,8 @@ class MainActivity : Activity() {
         private set
     private var busy = true
     private var storageError = false
+    private var autoOpenDaily = false
+    private var overlayRefreshPending = false
     private var pendingOverlay: String? = null
     private var scroll: ScrollView? = null
     private var unregisterBack: (() -> Unit)? = null
@@ -58,6 +61,7 @@ class MainActivity : Activity() {
         mode = saved?.getString("mode")?.let(Mode::valueOf) ?: Mode.DAILY
         screen = saved?.getString("screen")?.let(Screen::valueOf) ?: Screen.EDITOR
         pendingOverlay = saved?.getString("overlay")
+        autoOpenDaily = saved == null
         issueSlot = saved?.getInt("slot", -1)?.takeIf { it >= 0 }
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_DATE_CHANGED)
@@ -67,6 +71,7 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(dates, filter, RECEIVER_NOT_EXPORTED)
         else registerReceiver(dates, filter)
         render()
+        OverlayService.onIssueSaved = { refreshOverlayRecords() }
         restore()
         if (Build.VERSION.SDK_INT >= 33) {
             val callback = android.window.OnBackInvokedCallback { navigateBack() }
@@ -88,6 +93,13 @@ class MainActivity : Activity() {
         refreshDate()
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_LAUNCHER)) {
+            if (busy && state.tasks.isEmpty()) autoOpenDaily = true else openRecentDaily()
+        }
+    }
+
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         val next = Palette.of(this)
@@ -97,6 +109,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         unregisterBack?.invoke()
         unregisterReceiver(dates)
+        OverlayService.onIssueSaved = null
         super.onDestroy()
     }
 
@@ -115,6 +128,10 @@ class MainActivity : Activity() {
                     if (it.migrationWarning) message("部分旧数据无法读取，原文件已保留")
                 }
                 render()
+                if (autoOpenDaily) {
+                    autoOpenDaily = false
+                    if (result.isSuccess) openRecentDaily()
+                }
             }
         }
     }
@@ -123,7 +140,10 @@ class MainActivity : Activity() {
         val offset = if (preserveScroll) scroll?.scrollY ?: 0 else 0
         scroll = null
         today = LocalDate.now()
-        val root = column().apply { setBackgroundColor(palette.background) }
+        val root = column().apply {
+            setBackgroundColor(palette.background)
+            isFocusableInTouchMode = true
+        }
         val heading = row()
         heading.addView(title("道具分配助手", 23), LinearLayout.LayoutParams(0, dp(54), 1f))
         heading.addView(button("主题") { chooseTheme() })
@@ -139,6 +159,7 @@ class MainActivity : Activity() {
         }
         root.addView(bottom)
         setContentView(root)
+        root.requestFocus()
         if (Build.VERSION.SDK_INT >= 30) {
             val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
                 WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
@@ -178,6 +199,11 @@ class MainActivity : Activity() {
                         button(option.title, ThemeChoice.read(this@MainActivity) == option) { setAppearance(option) }
                     )
                     addView(choices)
+                    addView(title("分配模式名称"))
+                    for (option in Mode.entries) addView(row().apply {
+                        weighted(detail(option.title))
+                        addView(button(modeName(option)) { renameMode(option) })
+                    })
                 })
             }
         }
@@ -192,7 +218,7 @@ class MainActivity : Activity() {
 
     internal fun addModes() {
         val switch = row()
-        for (option in Mode.entries) switch.weighted(button(option.title, option == mode) {
+        for (option in Mode.entries) switch.weighted(button(modeName(option), option == mode) {
             mode = option
             issueSlot = null
             render()
@@ -211,9 +237,9 @@ class MainActivity : Activity() {
         return content
     }
 
-    internal fun edit(draft: TaskDraft) {
+    internal fun edit(draft: TaskDraft, redraw: Boolean = true) {
         state = state.copy(drafts = state.drafts + (draft.mode to draft))
-        render(preserveScroll = true)
+        if (redraw) render(preserveScroll = true)
         worker.execute {
             runCatching { files.update { it.copy(drafts = it.drafts + (draft.mode to draft)) } }
                 .onFailure { onScreen { message("草稿保存失败，请检查设备存储") } }
@@ -222,11 +248,13 @@ class MainActivity : Activity() {
 
     internal fun generate(config: TaskConfig, previous: Task? = null) {
         val date = LocalDate.now()
+        getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+            .hideSoftInputFromWindow(body.windowToken, 0)
         busy = true
         render()
         worker.execute {
             val result = runCatching {
-                val schedule = optimizeSchedule(config, date, previous?.locked(date).orEmpty())
+                val schedule = optimizeSchedule(config, date, previous?.locked(date).orEmpty(), requireFull = previous == null)
                 TaskPreview(
                     Task(previous?.id ?: UUID.randomUUID().toString(), previous?.revision ?: 0, config, schedule),
                     date, previous?.revision
@@ -237,6 +265,7 @@ class MainActivity : Activity() {
                 result.onSuccess { preview = it; screen = Screen.RESULT }
                     .onFailure { message(it.message ?: "无法生成方案") }
                 render()
+                if (overlayRefreshPending) refreshOverlayRecords()
             }
         }
     }
@@ -257,8 +286,51 @@ class MainActivity : Activity() {
                 }.onFailure { message(it.message ?: "保存失败，请重试") }
                 render()
                 restoreScroll(offset)
+                if (overlayRefreshPending) refreshOverlayRecords()
             }
         }
+    }
+
+    private fun refreshOverlayRecords() {
+        if (busy) {
+            overlayRefreshPending = true
+            return
+        }
+        overlayRefreshPending = false
+        worker.execute {
+            val incoming = runCatching { files.read() }.getOrNull() ?: return@execute
+            onScreen {
+                if (busy) {
+                    overlayRefreshPending = true
+                    return@onScreen
+                }
+                val latest = incoming.tasks.associateBy { it.id }
+                state = state.copy(tasks = state.tasks.map { task ->
+                    latest[task.id]?.takeIf { it.revision > task.revision } ?: task
+                })
+                if (screen == Screen.ISSUE || (screen == Screen.RESULT && preview == null)) render(preserveScroll = true)
+            }
+        }
+    }
+
+    private fun renameMode(mode: Mode) {
+        val input = EditText(this).apply {
+            setSingleLine()
+            filters = arrayOf(android.text.InputFilter.LengthFilter(16))
+            hint = mode.title
+            setText(modeName(mode))
+            selectAll()
+        }
+        val field = column().apply {
+            setPadding(dp(18), dp(4), dp(18), 0)
+            addView(input)
+        }
+        AlertDialog.Builder(this).setTitle("编辑模式名称").setView(field)
+            .setNegativeButton("取消", null).setPositiveButton("保存") { _, _ ->
+                saveModeName(mode, input.text.toString().trim())
+                OverlayService.onTaskChanged?.invoke()
+                render()
+            }.show()
     }
 
     private fun restoreScroll(offset: Int) {
@@ -310,12 +382,21 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun launchOverlay() {
+    private fun launchOverlay(automatic: Boolean = false) {
         val id = pendingOverlay ?: return
         pendingOverlay = null
         runCatching {
-            startForegroundService(Intent(this, OverlayService::class.java).putExtra(OverlayService.TASK_ID, id))
+            startForegroundService(Intent(this, OverlayService::class.java)
+                .putExtra(OverlayService.TASK_ID, id).putExtra(OverlayService.AUTOMATIC, automatic))
         }.onFailure { message("浮窗启动失败，请检查权限后重试") }
+    }
+
+    private fun openRecentDaily() {
+        val id = getSharedPreferences(OVERLAY_PREFS, MODE_PRIVATE).getString(OverlayService.LAST_DAILY_TASK, null)
+        if (Settings.canDrawOverlays(this) && state.tasks.any { it.id == id && it.config.mode == Mode.DAILY }) {
+            pendingOverlay = id
+            launchOverlay(automatic = true)
+        }
     }
 
     internal fun confirm(title: String, detail: String, action: String, click: () -> Unit) {

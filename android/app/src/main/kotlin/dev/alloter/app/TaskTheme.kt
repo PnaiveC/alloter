@@ -31,6 +31,15 @@ internal enum class ThemeChoice(val title: String) {
     }
 }
 
+internal fun Context.modeName(mode: Mode): String =
+    getSharedPreferences("mode_names", Context.MODE_PRIVATE).getString(mode.name, null) ?: mode.title
+
+internal fun Context.saveModeName(mode: Mode, label: String) {
+    getSharedPreferences("mode_names", Context.MODE_PRIVATE).edit().apply {
+        if (label.isBlank()) remove(mode.name) else putString(mode.name, label)
+    }.apply()
+}
+
 internal data class Palette(
     val dark: Boolean,
     val accent: Int,

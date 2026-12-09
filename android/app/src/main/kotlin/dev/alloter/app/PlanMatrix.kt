@@ -30,6 +30,7 @@ internal class PlanMatrix(
     private val config = task.config
     private val itemIndices = config.items.mapIndexed { index, item -> item.id to index }.toMap()
     private val assignments = task.schedule.records.groupBy { it.portion.playerId to it.portion.slot }
+    private val adjusted = if (task.schedule.targetsAdapted) config.adaptedTargets() else emptyMap()
     private val nameWidth = context.dp(112)
     private val dayWidth = context.dp(92)
     private val totalWidth = context.dp(100)
@@ -81,8 +82,12 @@ internal class PlanMatrix(
             ellipsize = TextUtils.TruncateAt.END
         }
         private val days = List(config.mode.slots) { slot ->
-            val date = config.slotDate(slot)?.shortDate() ?: "第 ${slot + 1} 天"
-            cell(if (config.current(slot, today)) "$date\n今天" else date)
+            cell(config.weekday(slot)).apply {
+                if (config.current(slot, today)) {
+                    setTextColor(palette.item(0))
+                    contentDescription = "${config.weekday(slot)}，今天"
+                }
+            }
         }
         private val total = cell("预计 / 目标")
 
@@ -109,7 +114,8 @@ internal class PlanMatrix(
             setBackgroundColor(rowColor)
             name.setBackgroundColor(rowColor)
             name.text = player.name
-            total.text = context.getString(R.string.matrix_total, summary.projected[player.id] ?: 0, player.target)
+            total.text = context.getString(R.string.matrix_total, summary.projected[player.id] ?: 0,
+                adjusted[player.id] ?: player.target)
             for (day in days.indices) {
                 val records = assignments[player.id to day].orEmpty()
                     .sortedBy { itemIndices.getValue(it.portion.itemId) }
@@ -127,7 +133,7 @@ internal class PlanMatrix(
                         start = end + 1
                     }
                 }
-                cell.contentDescription = "第 ${day + 1} 天，" + records.joinToString("，") {
+                cell.contentDescription = "${config.weekday(day)}，" + records.joinToString("，") {
                     val item = config.items[itemIndices.getValue(it.portion.itemId)]
                     "${item.name} ${it.status(config, today).title}"
                 }.ifEmpty { "未领取" }

@@ -1,13 +1,14 @@
 package dev.alloter.app
 
 import android.app.AlertDialog
+import android.content.Context
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import java.time.LocalDate
 
-internal fun Task.displayName(): String =
-    "${config.mode.title} · ${config.period()} · ${if (config.imported) "旧版" else id.take(6)}"
+internal fun Task.displayName(context: Context): String =
+    "${context.modeName(config.mode)} · ${config.period()}"
 
 internal fun MainActivity.renderResult() {
     val candidate = preview
@@ -29,7 +30,7 @@ internal fun MainActivity.renderResult() {
     header.weighted(title(if (candidate == null) "已保存方案" else "方案预览"))
     header.addView(button("额度与库存") { showSummary(task) })
     body.addView(header)
-    body.addView(detail(task.displayName()))
+    body.addView(detail(task.displayName(this)))
     val warnings = diagnostics(task, summary)
     body.addView(detail(warnings.firstOrNull() ?: "方案已通过约束校验", warnings.isNotEmpty()))
     if (config.mode == Mode.DAILY) {
@@ -50,7 +51,7 @@ internal fun MainActivity.renderResult() {
             val recipients = task.schedule.recipients(0, item.id)
             if (recipients.isEmpty()) card.addView(detail("无分配"))
             for (record in recipients) {
-                card.addView(detail("${names.getValue(record.portion.playerId)}  ·  ${record.status(config, today).title}"))
+                card.addView(detail("${names.getValue(record.portion.playerId)} · 1 份"))
             }
             area.addCard(card)
         }
@@ -73,27 +74,30 @@ private fun diagnostics(task: Task, summary: TaskSummary): List<String> {
     val projected = summary.projected.values.sum()
     val target = config.players.sumOf { it.target }
     return buildList {
-        if (task.schedule.budgetReached) add("组合搜索已达到预算，已保留当前最佳可行结果")
         if (summary.stock.values.any { it.expired > 0 }) add("有未发库存已过期失效")
         if (summary.stock.values.any { it.unassigned > 0 }) add("满足资格的玩家不足，部分有效库存未分配")
-        if (target != projected) add("目标合计 $target，当前预计 $projected")
+        if (task.schedule.targetsAdapted) add("已按库存总额度 ${config.theoreticalTotal} 调整分配目标")
+        else if (target != projected) add("目标合计 $target，当前预计 $projected")
         else if (config.players.any { (summary.projected[it.id] ?: 0) != it.target }) {
             add(if (task.schedule.budgetReached) "当前方案存在个人偏差"
                 else "受整份额度、领取上限或锁定记录影响，当前方案存在个人偏差")
         }
+        if (task.schedule.budgetReached) add("组合搜索已达到预算，已保留当前最佳可行结果")
     }
 }
 
 private fun MainActivity.showSummary(task: Task) {
     val summary = TaskSummary(task, today)
+    val adjusted = if (task.schedule.targetsAdapted) task.config.adaptedTargets() else emptyMap()
     val content = column().apply { setPadding(dp(18), dp(8), dp(18), dp(14)) }
     diagnostics(task, summary).forEach { content.addView(detail(it, true)) }
     content.addView(title("个人额度"))
     task.config.players.forEach { player ->
         val projected = summary.projected[player.id] ?: 0
-        val deviation = projected - player.target
+        val deviation = projected - (adjusted[player.id] ?: player.target)
         val sign = if (deviation > 0) "+" else ""
-        content.addView(detail("${player.name} · 目标 ${player.target} · 预计 $projected · 偏差 $sign$deviation"))
+        val adaptation = adjusted[player.id]?.let { " · 调整后 $it" }.orEmpty()
+        content.addView(detail("${player.name} · 目标 ${player.target}$adaptation · 预计 $projected · 偏差 $sign$deviation"))
     }
     content.addView(title("道具库存"))
     task.config.items.forEach { item ->
@@ -109,12 +113,12 @@ internal fun MainActivity.renderIssues() {
     val area = scrollBody()
     val task = state.active(mode)
     if (task == null) {
-        area.addView(detail("请先生成并保存${mode.title}任务"))
+        area.addView(detail("请先生成并保存${modeName(mode)}任务"))
         return
     }
     val config = task.config
     val heading = row()
-    heading.weighted(title(task.displayName()))
+    heading.weighted(title(task.displayName(this)))
     heading.addView(button("切换任务") { show(MainActivity.Screen.HISTORY) })
     area.addView(heading)
     if (config.start == null) {
@@ -126,8 +130,13 @@ internal fun MainActivity.renderIssues() {
     if (mode == Mode.DAILY) {
         val dates = row()
         repeat(config.mode.slots) { day ->
-            val label = config.slotDate(day)?.shortDate().orEmpty() + if (config.current(day, today)) " 今天" else ""
-            dates.addView(button(label, day == slot) { issueSlot = day; render(preserveScroll = true) })
+            val label = config.mode.dayLabel(day, config.start)
+            val control = button(label, day == slot) { issueSlot = day; render(preserveScroll = true) }
+            control.contentDescription = "${config.weekday(day)} ${config.slotDate(day)?.shortDate().orEmpty()}"
+            dates.addView(control, LinearLayout.LayoutParams(dp(40), dp(44)).apply {
+                marginEnd = dp(5)
+                bottomMargin = dp(10)
+            })
         }
         area.addView(HorizontalScrollView(this).apply {
             addView(dates)
@@ -135,12 +144,8 @@ internal fun MainActivity.renderIssues() {
         })
     }
     val summary = TaskSummary(task, today)
-    val valid = (0 until config.mode.slots).any { !config.expired(it, today) }
     val expired = summary.stock.values.sumOf { it.expired }
-    val pending = task.schedule.records.count { it.status(config, today) == IssueStatus.PENDING }
     if (expired > 0) area.addView(detail("$expired 份未发放库存已失效", true))
-    if (pending > 0) area.addView(detail("当前时段有 $pending 份待发放"))
-    if (valid) area.addView(button("重新优化剩余方案", true) { generate(config, task) })
     val names = config.players.associate { it.id to it.name }
     config.items.forEachIndexed { index, item ->
         val card = card(palette)
@@ -151,17 +156,14 @@ internal fun MainActivity.renderIssues() {
             val status = record.status(config, today)
             val name = names.getValue(record.portion.playerId)
             val line = row()
-            line.weighted(detail("$name · ${status.title}", status == IssueStatus.EXPIRED))
-            if (config.current(slot, today)) {
-                val issue = record.issuedOn == null
-                line.addView(button(if (issue) "标为已发放" else "撤销标记") {
-                    val action = if (issue) "确认已发放" else "确认撤销"
-                    confirm("$action？", "$name · ${item.name} 1 份", action) {
-                        mutate(keepScroll = true) {
-                            it.changeIssue(task.id, task.revision, record.portion, issue, LocalDate.now())
-                        }
+            val expiredLabel = if (status == IssueStatus.EXPIRED) " · 已失效" else ""
+            line.weighted(detail("$name · 1 份$expiredLabel", status == IssueStatus.EXPIRED))
+            if (record.issuedOn != null) {
+                line.addView(button("✓", true) {
+                    mutate(keepScroll = true) {
+                        it.changeIssue(task.id, task.revision, record.portion, false, LocalDate.now())
                     }
-                })
+                }.apply { contentDescription = "撤销${name}的发放记录" }, dp(48), -2)
             }
             card.addView(line)
         }
@@ -174,7 +176,7 @@ internal fun MainActivity.renderHistory() {
     if (state.tasks.isEmpty()) area.addView(detail("暂无历史任务"))
     for (task in state.tasks) {
         val card = card(palette)
-        card.addView(title(task.displayName()))
+        card.addView(title(task.displayName(this)))
         card.addView(detail("${task.config.players.size} 名玩家 · ${task.config.items.size} 种道具"))
         val actions = row()
         actions.weighted(button("查看") {
@@ -185,7 +187,7 @@ internal fun MainActivity.renderHistory() {
         })
         actions.weighted(button("复制") { copyTask(task) })
         actions.weighted(button("删除") {
-            confirm("删除此任务？", task.displayName(), "删除") {
+            confirm("删除此任务？", task.displayName(this), "删除") {
                 mutate("任务已删除") { it.delete(task.id, task.revision) }
             }
         })
