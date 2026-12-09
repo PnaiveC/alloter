@@ -34,6 +34,16 @@ internal fun optimizeSchedule(
         })
     }
     val target = players.map { it.target }.toLongArray()
+    val relativeUnits = if (config.strategy == Strategy.RELATIVE) {
+        val divisors = target.map(BigInteger::valueOf)
+        val denominator = divisors.fold(BigInteger.ONE) { common, divisor ->
+            common.divide(common.gcd(divisor)).multiply(divisor)
+        }
+        divisors.map(denominator::divide)
+    } else emptyList()
+    fun evaluate(totals: LongArray, upper: LongArray = totals): Score =
+        score(config.strategy, target, totals, upper, relativeUnits)
+
     val totals = base.copyOf()
     val perPlayer = Array(supplies.size) { IntArray(players.size) }
     var assignments = supplies.mapIndexed { index, supply ->
@@ -53,7 +63,10 @@ internal fun optimizeSchedule(
         supply.match(counts)
     }
     val required = assignments.map { it.size }
-    var bestScore = score(config.strategy, target, totals)
+    val amount = base.sum() + supplies.indices.sumOf { required[it].toLong() * supplies[it].item.weight }
+    val absoluteFloor = abs(amount - target.sum())
+    val scoreFloor = aggregateBound(config.strategy, target, absoluteFloor, relativeUnits)
+    var bestScore = evaluate(totals)
     val cells = supplies.indices.flatMap { item ->
         val limits = supplies[item].playerLimits(players.size)
         players.indices.filter { limits[it] != 0 && required[item] != 0 }
@@ -74,18 +87,19 @@ internal fun optimizeSchedule(
 
     // Improve the incumbent with interchangeable recipients before exact search.
     // A move is accepted only after the whole-task score and the day's matching agree.
-    for ((index, supply) in supplies.withIndex()) {
+    adjust@ for ((index, supply) in supplies.withIndex()) {
         val counts = preferred[index]
         val limits = supply.playerLimits(players.size)
         val weight = supply.item.weight.toLong()
         for (from in players.indices) {
             if (counts[from] == 0) continue
             for (to in players.indices) {
+                if (bestScore <= scoreFloor) break@adjust
                 if (nodes >= nodeLimit / 4 || overBudget()) break
                 if (from == to || counts[to] == limits[to]) continue
                 totals[from] -= weight
                 totals[to] += weight
-                val candidate = score(config.strategy, target, totals)
+                val candidate = evaluate(totals)
                 if (candidate < bestScore) {
                     counts[from]--
                     counts[to]++
@@ -105,9 +119,10 @@ internal fun optimizeSchedule(
         }
     }
 
-    if (cells.size > 256) {
+    val canImprove = bestScore > scoreFloor
+    if (canImprove && cells.size > 256) {
         capped = true
-    } else if (required.any { it != 0 }) {
+    } else if (canImprove && required.any { it != 0 }) {
         val remaining = required.toIntArray()
         val available = IntArray(supplies.size)
         val upper = base.copyOf()
@@ -119,7 +134,7 @@ internal fun optimizeSchedule(
 
         fun search(depth: Int) {
             if (capped || overBudget()) return
-            val bound = score(config.strategy, target, totals, upper)
+            val bound = maxOf(evaluate(totals, upper), scoreFloor)
             if (bound >= bestScore) return
             if (depth == cells.size) {
                 val matched = supplies.mapIndexed { index, supply -> supply.match(perPlayer[index]) }
@@ -160,7 +175,7 @@ internal fun optimizeSchedule(
     }
     val result = Schedule((locked + generated).sortedWith(compareBy(
         { it.portion.slot }, { it.portion.itemId }, { it.portion.playerId }
-    )), capped)
+    )), capped && bestScore > scoreFloor)
     validateSchedule(config, result, today, locked)?.let { error(it) }
     return result
 }
@@ -243,8 +258,8 @@ private data class Score(
     val absolute: Long,
     val squares: BigInteger,
     val missed: Int,
-    val maxRelative: Double,
-    val relative: Double
+    val maxRelative: BigInteger,
+    val relative: BigInteger
 ) : Comparable<Score> {
     override fun compareTo(other: Score): Int {
         val primary = when (strategy) {
@@ -260,13 +275,38 @@ private data class Score(
     }
 }
 
-private fun score(strategy: Strategy, targets: LongArray, totals: LongArray, upper: LongArray = totals): Score {
+private fun aggregateBound(
+    strategy: Strategy, targets: LongArray, difference: Long, relativeUnits: List<BigInteger>
+): Score {
+    val people = maxOf(1, targets.size)
+    val quotient = difference / people
+    val remainder = difference % people
+    val max = quotient + if (remainder != 0L) 1 else 0
+    val squares = if (strategy == Strategy.OVERALL) {
+        BigInteger.valueOf(quotient).pow(2) * BigInteger.valueOf(people - remainder) +
+            BigInteger.valueOf(quotient + 1).pow(2) * BigInteger.valueOf(remainder)
+    } else BigInteger.ZERO
+    var maxRelative = BigInteger.ZERO
+    var relative = BigInteger.ZERO
+    if (relativeUnits.isNotEmpty() && difference > 0) {
+        val denominator = relativeUnits.first() * BigInteger.valueOf(targets.first())
+        val totalTarget = BigInteger.valueOf(targets.sum())
+        val surplus = BigInteger.valueOf(difference)
+        maxRelative = (denominator * surplus + totalTarget - BigInteger.ONE) / totalTarget
+        relative = relativeUnits.min() * surplus
+    }
+    return Score(strategy, max, difference, squares, if (difference == 0L) 0 else 1, maxRelative, relative)
+}
+
+private fun score(
+    strategy: Strategy, targets: LongArray, totals: LongArray, upper: LongArray, relativeUnits: List<BigInteger>
+): Score {
     var max = 0L
     var absolute = 0L
     var squares = BigInteger.ZERO
     var missed = 0
-    var maxRelative = 0.0
-    var relative = 0.0
+    var maxRelative = BigInteger.ZERO
+    var relative = BigInteger.ZERO
     for (i in targets.indices) {
         val target = targets[i]
         val distance = abs(target - target.coerceIn(totals[i], upper[i]))
@@ -277,8 +317,8 @@ private fun score(strategy: Strategy, targets: LongArray, totals: LongArray, upp
             squares += value * value
         }
         if (distance != 0L) missed++
-        if (strategy == Strategy.RELATIVE) {
-            val fraction = distance.toDouble() / target
+        if (strategy == Strategy.RELATIVE && distance != 0L) {
+            val fraction = BigInteger.valueOf(distance) * relativeUnits[i]
             maxRelative = maxOf(maxRelative, fraction)
             relative += fraction
         }

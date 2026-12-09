@@ -3,6 +3,7 @@
     <string name="matrix_total">%1$d / %2$d</string>
     <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:colorAccent">#08756c</item>
+        <item name="android:colorBackgroundFloating">#ffffff</item>
         <item name="android:windowBackground">#eff7f5</item>
         <item name="android:statusBarColor">#eff7f5</item>
         <item name="android:navigationBarColor">#101b20</item>
@@ -10,6 +11,7 @@
     </style>
     <style name="AppThemeDark" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:colorAccent">#2dd4bf</item>
+        <item name="android:colorBackgroundFloating">#1c2c31</item>
         <item name="android:windowBackground">#101b20</item>
         <item name="android:statusBarColor">#101b20</item>
         <item name="android:navigationBarColor">#101b20</item>

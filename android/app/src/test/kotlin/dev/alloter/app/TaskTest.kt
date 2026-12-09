@@ -104,16 +104,24 @@ class TaskTest {
     }
 
     @Test fun cappedSearchStillProducesMaximumValidStock() {
-        val config = config(Mode.DAILY, listOf(4, 3, 2, 1), List(12) { 20L })
+        val config = config(Mode.DAILY, listOf(8, 6, 4, 2), List(12) { 19L })
         val result = optimizeSchedule(config, saturday, nodeLimit = 0)
         assertTrue(result.budgetReached)
         assertEquals(160, result.records.size)
         assertNull(validateSchedule(config, result, saturday))
     }
 
+    @Test fun totalQuotaBoundCanProveAPlanOptimalWithoutSearching() {
+        val config = config(Mode.WEEKLY, listOf(1), List(6) { 1L })
+        val result = optimizeSchedule(config, monday, nodeLimit = 0)
+        assertFalse(result.budgetReached)
+        assertEquals(5, result.records.size)
+        assertNull(validateSchedule(config, result, monday))
+    }
+
     private fun evaluation(strategy: Strategy, targets: List<Long>, totals: List<Long>): List<Double> {
         val errors = targets.zip(totals) { target, total -> abs(target - total).toDouble() }
-        val relatives = errors.zip(targets) { error, target -> error / target }
+        val relatives = errors.zip(targets) { error, target -> error * (420L / target) }
         val max = errors.max()
         val sum = errors.sum()
         return when (strategy) {

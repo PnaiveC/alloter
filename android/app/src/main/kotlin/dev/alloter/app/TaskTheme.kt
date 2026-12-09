@@ -72,10 +72,22 @@ internal fun Context.control(
         ColorStateList.valueOf(if (palette.dark) 0x28ffffff else 0x24002520),
         rounded(if (selected) palette.accent else palette.tint, 10), null
     )
+    stateListAnimator = null
+    elevation = 0f
     gravity = Gravity.CENTER
     textSize = 14f
     minimumHeight = dp(48)
 }
+
+internal fun Context.navigationControl(palette: Palette, title: String, selected: Boolean, click: () -> Unit) =
+    control(palette, title, false, click).apply {
+        setTextColor(if (selected) palette.item(0) else palette.subdued)
+        background = RippleDrawable(
+            ColorStateList.valueOf(0x24008776), if (selected) rounded(palette.tint, 10) else null,
+            rounded(palette.tint, 10)
+        )
+        isSelected = selected
+    }
 
 internal fun Context.card(palette: Palette): LinearLayout = column().apply {
     background = rounded(palette.card, 16)

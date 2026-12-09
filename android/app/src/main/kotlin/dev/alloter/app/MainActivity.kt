@@ -131,8 +131,11 @@ class MainActivity : Activity() {
         body = column()
         root.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
         val bottom = row()
+        bottom.setPadding(0, dp(5), 0, 0)
         for (tab in listOf(Screen.EDITOR, Screen.ISSUE, Screen.HISTORY, Screen.SETTINGS)) {
-            bottom.weighted(button(tab.title, screen == tab) { show(tab) })
+            bottom.weighted(navigationControl(palette, tab.title, screen == tab) { show(tab) }.apply {
+                isEnabled = !busy && !storageError
+            })
         }
         root.addView(bottom)
         setContentView(root)

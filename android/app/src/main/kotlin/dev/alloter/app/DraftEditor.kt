@@ -25,19 +25,21 @@ internal fun MainActivity.renderEditor() {
         "目标总额度" to draft.players.sumOf { parseQuota(it.quota) ?: 0 },
         "已发放额度" to (summary?.issued ?: 0)
     )
-    for ((name, value) in values) metrics.weighted(column().apply {
-        addView(detail(name))
-        addView(title(value.toString(), 24))
-    })
+    values.forEachIndexed { index, (name, value) ->
+        metrics.weighted(column().apply {
+            addView(detail(name))
+            addView(title(value.toString(), 24).apply { if (index == 0) setTextColor(palette.item(0)) })
+        })
+    }
     overview.addView(metrics)
     if (active != null && summary != null) {
         val progress = (100.0 * summary.issued / active.config.theoreticalTotal).toInt()
         overview.addView(ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             this.progress = progress
             progressTintList = ColorStateList.valueOf(palette.accent)
+            progressBackgroundTintList = ColorStateList.valueOf(palette.tint)
         })
         overview.addView(detail("已保存任务  ·  ${active.config.period()}  ·  $progress%"))
-        overview.addView(button("查看已保存方案") { show(MainActivity.Screen.RESULT) })
     }
     val dates = row()
     dates.weighted(button(if (mode == Mode.DAILY) "修改起始日期" else "选择自然周") {
@@ -46,7 +48,13 @@ internal fun MainActivity.renderEditor() {
         }
     })
     if (mode == Mode.WEEKLY) dates.weighted(button("沿用上周配置") { previousWeek(draft) })
+    if (active != null && mode == Mode.DAILY) {
+        dates.weighted(button("查看已保存方案") { show(MainActivity.Screen.RESULT) })
+    }
     overview.addView(dates)
+    if (active != null && mode == Mode.WEEKLY) {
+        overview.addView(button("查看已保存方案") { show(MainActivity.Screen.RESULT) })
+    }
     area.addCard(overview)
 
     val items = card(palette)
@@ -79,7 +87,8 @@ internal fun MainActivity.renderEditor() {
         addView(title("人员目标"), LinearLayout.LayoutParams(0, -2, 1f))
         addView(button("添加玩家") { editPlayer(draft, null) })
     })
-    people.addView(detail("个人目标范围  1–${draft.personalLimit}"))
+    people.addView(detail(if (draft.personalLimit == 0L) "添加道具后可设置目标额度"
+        else "个人目标范围  1–${draft.personalLimit}"))
     draft.players.forEach { player ->
         val valid = parseQuota(player.quota)?.let { it in 1..draft.personalLimit } == true
         people.addView(editorRow(player.name.ifBlank { "未命名玩家" },
@@ -180,8 +189,8 @@ private fun MainActivity.editorRow(
         gravity = Gravity.CENTER
     }, LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginEnd = dp(8) })
     weighted(column().apply {
-        addView(title(name))
-        if (description.isNotEmpty()) addView(detail(description))
+        addView(title(name).apply { setPadding(dp(2), 0, dp(2), 0) })
+        if (description.isNotEmpty()) addView(detail(description).apply { setPadding(dp(2), 0, dp(2), 0) })
     })
     addView(title(value))
     setOnClickListener { click() }

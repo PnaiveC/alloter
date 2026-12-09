@@ -78,7 +78,8 @@ private fun diagnostics(task: Task, summary: TaskSummary): List<String> {
         if (summary.stock.values.any { it.unassigned > 0 }) add("满足资格的玩家不足，部分有效库存未分配")
         if (target != projected) add("目标合计 $target，当前预计 $projected")
         else if (config.players.any { (summary.projected[it.id] ?: 0) != it.target }) {
-            add("受整份额度、领取上限或锁定记录影响，当前方案存在个人偏差")
+            add(if (task.schedule.budgetReached) "当前方案存在个人偏差"
+                else "受整份额度、领取上限或锁定记录影响，当前方案存在个人偏差")
         }
     }
 }
