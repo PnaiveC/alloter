@@ -1,34 +1,32 @@
 plugins {
-    id("com.android.application")
-    id("kotlin-android")
-    // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
-    id("dev.flutter.flutter-gradle-plugin")
+    id("com.android.application") version "8.11.1"
+    id("org.jetbrains.kotlin.android") version "2.2.20"
 }
 
 android {
     namespace = "dev.alloter.app"
-    compileSdk = flutter.compileSdkVersion
-    ndkVersion = "27.0.12077973"
+    compileSdk = 36
+
+    defaultConfig {
+        applicationId = "dev.alloter.app"
+        minSdk = 26
+        targetSdk = 36
+        versionCode = 2
+        versionName = "1.1.0"
+    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    defaultConfig {
-        applicationId = "dev.alloter.app"
-        // You can update the following values to match your application needs.
-        // For more information, see: https://flutter.dev/to/review-gradle-config.
-        minSdk = 26
-        targetSdk = flutter.targetSdkVersion
-        versionCode = flutter.versionCode
-        versionName = flutter.versionName
-    }
-
     buildTypes {
         release {
-            // Signing with the debug keys for now, so `flutter run --release` works.
+            // The existing side-loaded V1.0 uses this machine's Android debug certificate.
             signingConfig = signingConfigs.getByName("debug")
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
         }
     }
 }
@@ -39,6 +37,6 @@ kotlin {
     }
 }
 
-flutter {
-    source = "../.."
+dependencies {
+    testImplementation("junit:junit:4.13.2")
 }

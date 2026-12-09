@@ -1,5 +1,6 @@
 package dev.alloter.app
 
+import android.annotation.SuppressLint
 import android.app.AppOpsManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -33,7 +34,6 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import org.json.JSONObject
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -55,7 +55,7 @@ class OverlayService : Service() {
     private val windows by lazy { windowContext.getSystemService(WindowManager::class.java) }
     private val appOps by lazy { getSystemService(AppOpsManager::class.java) }
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
-    private val itemColors = intArrayOf(0xff78b5ff.toInt(), 0xff56d5a8.toInt(), 0xffffbf65.toInt())
+    @SuppressLint("RtlHardcoded") // Drag positions are absolute device coordinates.
     private val params = WindowManager.LayoutParams(
         0, 0,
         WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
@@ -68,7 +68,7 @@ class OverlayService : Service() {
         title = "AlloterOverlay"
     }
     private var root: LinearLayout? = null
-    private var plan: JSONObject? = null
+    private var plan: Plan? = null
     private var expanded = false
     private var day = 0
     private var type = 0
@@ -81,8 +81,8 @@ class OverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        day = prefs.getInt("overlayDay", 0).coerceIn(0, 7)
-        type = prefs.getInt("overlayItem", 0).coerceIn(0, 2)
+        day = prefs.getInt("overlayDay", 0).coerceIn(0, DAY_COUNT - 1)
+        type = prefs.getInt("overlayItem", 0).coerceIn(0, ITEM_COUNT - 1)
         positionX = prefs.getFloat("overlayX", 1f).coerceIn(0f, 1f)
         positionY = prefs.getFloat("overlayY", .38f).coerceIn(0f, 1f)
         onPlanSaved = { handler.post { if (refreshPlan()) draw() } }
@@ -128,7 +128,7 @@ class OverlayService : Service() {
     }
 
     private fun refreshPlan(): Boolean {
-        plan = runCatching { files.read(PLAN_FILE)?.let(::JSONObject) }.getOrNull()
+        plan = runCatching { files.readPlan() }.getOrNull()
         if (plan == null) stopSelf()
         return plan != null
     }
@@ -182,7 +182,7 @@ class OverlayService : Service() {
         }
     }
 
-    private fun panel(layout: LinearLayout, saved: JSONObject) {
+    private fun panel(layout: LinearLayout, saved: Plan) {
         layout.setPadding(dp(10), dp(6), dp(10), dp(8))
         val bar = row()
         val header = label("分配查询", 15, Color.WHITE, true)
@@ -201,17 +201,19 @@ class OverlayService : Service() {
         }, LinearLayout.LayoutParams(-1, 0, 1f))
 
         val days = row()
-        days.addView(button("‹", "上一天") { day = (day + 7) % 8; select() }, dp(44), dp(40))
-        val selectedDay = label("第 ${day + 1} 天 / 8", 14, Color.WHITE, true)
+        days.addView(button("‹", "上一天") {
+            day = (day + DAY_COUNT - 1) % DAY_COUNT
+            select()
+        }, dp(44), dp(40))
+        val selectedDay = label("第 ${day + 1} 天 / $DAY_COUNT", 14, Color.WHITE, true)
         selectedDay.gravity = Gravity.CENTER
         days.addView(selectedDay, LinearLayout.LayoutParams(0, dp(40), 1f))
-        days.addView(button("›", "下一天") { day = (day + 1) % 8; select() }, dp(44), dp(40))
+        days.addView(button("›", "下一天") { day = (day + 1) % DAY_COUNT; select() }, dp(44), dp(40))
         content.addView(days)
 
-        val items = saved.getJSONArray("items")
         val choices = row()
-        for (index in 0..2) {
-            val control = button(('A' + index).toString(), items.getString(index)) {
+        for ((index, item) in saved.items.withIndex()) {
+            val control = button(('A' + index).toString(), item) {
                 type = index
                 select()
             }
@@ -223,18 +225,15 @@ class OverlayService : Service() {
             choices.addView(control, LinearLayout.LayoutParams(0, dp(38), 1f))
         }
         content.addView(choices)
-        content.addView(label(items.getString(type), 14, itemColors[type], true).apply {
+        content.addView(label(saved.items[type], 14, itemColors[type], true).apply {
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
             setPadding(dp(8), dp(6), dp(8), dp(4))
         })
 
-        val players = saved.getJSONArray("players")
-        for (index in 0 until players.length()) {
-            val player = players.getJSONObject(index)
-            if (player.getJSONArray("days").getInt(day) and (1 shl type) == 0) continue
+        for (recipient in saved.recipients(day, type)) {
             val line = row().apply { setPadding(dp(8), 0, dp(8), 0) }
-            val name = label(player.getString("name"), 14, Color.WHITE).apply {
+            val name = label(recipient, 14, Color.WHITE).apply {
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
                 gravity = Gravity.CENTER_VERTICAL

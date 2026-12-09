@@ -7,9 +7,13 @@ build/
 *.iml
 android/.gradle/
 android/.kotlin/
+android/build/
+android/app/build/
 android/local.properties
+archive/flutter-v1.0/android/local.properties
 android/key.properties
 android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java
+archive/flutter-v1.0/android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java
 *.jks
 *.keystore
 *.apk
