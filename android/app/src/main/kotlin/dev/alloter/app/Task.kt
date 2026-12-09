@@ -4,6 +4,7 @@ import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit.DAYS
 import java.time.temporal.TemporalAdjusters.previousOrSame
+import java.math.BigInteger
 
 internal enum class Mode(val title: String, val slots: Int) {
     DAILY("按天分配", 8),
@@ -13,6 +14,12 @@ internal enum class Mode(val title: String, val slots: Int) {
         normalize(today).plusDays(if (this == DAILY) 5 else 0)
 
     fun normalize(date: LocalDate): LocalDate = date.with(previousOrSame(DayOfWeek.MONDAY))
+
+    fun dayLabel(slot: Int, start: LocalDate?): String {
+        val weekdays = "一二三四五六日"
+        val first = start?.dayOfWeek?.value ?: DayOfWeek.SATURDAY.value
+        return weekdays[(first - 1 + slot) % weekdays.length].toString()
+    }
 }
 
 internal enum class Strategy(val title: String) {
@@ -63,8 +70,9 @@ internal data class TaskDraft(
             val example = Draft.example()
             return TaskDraft(
                 mode, mode.defaultStart(today),
-                example.items.mapIndexed { index, name -> ItemInput(index + 1L, name) },
-                example.players.map { if (mode == Mode.WEEKLY) it.copy(quota = "2") else it }
+                example.items.take(if (mode == Mode.WEEKLY) 1 else example.items.size)
+                    .mapIndexed { index, name -> ItemInput(index + 1L, name) },
+                example.players.map { if (mode == Mode.WEEKLY) it.copy(quota = "1") else it }
             )
         }
     }
@@ -87,6 +95,8 @@ internal data class TaskConfig(
     fun expired(slot: Int, today: LocalDate): Boolean = slotEnd(slot)?.isBefore(today) == true
     fun current(slot: Int, today: LocalDate): Boolean =
         slotDate(slot)?.let { !today.isBefore(it) && !expired(slot, today) } == true
+
+    fun weekday(slot: Int): String = "星期${mode.dayLabel(slot, start)}"
 
     fun initialSlot(today: LocalDate, legacySlot: Int = 0): Int =
         (start?.let { DAYS.between(it, today) } ?: legacySlot.toLong())
@@ -114,7 +124,11 @@ internal enum class IssueStatus(val title: String) {
     PLANNED("计划分配"), ISSUED("已发放"), PENDING("待发放"), EXPIRED("已失效")
 }
 
-internal data class Schedule(val records: List<Distribution>, val budgetReached: Boolean = false) {
+internal data class Schedule(
+    val records: List<Distribution>,
+    val budgetReached: Boolean = false,
+    val targetsAdapted: Boolean = false
+) {
     fun recipients(slot: Int, itemId: Long): List<Distribution> =
         records.filter { it.portion.slot == slot && it.portion.itemId == itemId }
 }
@@ -130,13 +144,66 @@ internal data class Task(
     }
 
     fun changeIssue(portion: Portion, issued: Boolean, today: LocalDate): Task {
-        require(config.current(portion.slot, today)) { "仅可更新当前有效时段的记录" }
+        require(!issued || config.current(portion.slot, today)) { "仅可确认当前有效时段的发放" }
         val record = schedule.records.singleOrNull { it.portion == portion }
         require(record != null && (record.issuedOn != null) != issued) { "发放记录已变更" }
         return copy(schedule = schedule.copy(records = schedule.records.map {
             if (it.portion == portion) it.copy(issuedOn = today.takeIf { issued }) else it
         }))
     }
+
+    fun completeIssue(slot: Int, itemId: Long, today: LocalDate): Task {
+        require(config.current(slot, today)) { "仅可确认当前有效时段的发放" }
+        require(schedule.recipients(slot, itemId).isNotEmpty()) { "当前道具没有分配记录" }
+        return copy(schedule = schedule.copy(records = schedule.records.map {
+            if (it.portion.slot == slot && it.portion.itemId == itemId && it.issuedOn == null) {
+                it.copy(issuedOn = today)
+            } else it
+        }))
+    }
+}
+
+internal fun validateFullAllocation(config: TaskConfig, today: LocalDate, schedule: Schedule? = null): String? =
+    when {
+        config.players.count { it.target > 0 } < STOCK_PER_SLOT -> "每种道具需要发完 5 份，请添加至少 5 名玩家"
+        (0 until config.mode.slots).any { config.expired(it, today) } ->
+            "所选周期已有库存过期，请选择尚未失效的周期"
+        schedule != null && schedule.records.size.toLong() != config.mode.slots.toLong() *
+            config.items.size * STOCK_PER_SLOT -> "方案仍有未分配的道具，请检查任务配置"
+        else -> null
+    }
+
+// Scale requested targets proportionally, distributing the remainder without
+// exceeding anyone's theoretical limit. These targets guide the optimizer only.
+internal fun TaskConfig.adaptedTargets(): Map<Long, Long> {
+    if (players.sumOf { it.target } == theoreticalTotal) return players.associate { it.id to it.target }
+    val targets = linkedMapOf<Long, Long>()
+    var remaining = theoreticalTotal
+    var candidates = players
+    val cap = BigInteger.valueOf(personalLimit)
+    while (candidates.isNotEmpty()) {
+        val total = candidates.fold(BigInteger.ZERO) { sum, player -> sum + BigInteger.valueOf(player.target) }
+        val pool = BigInteger.valueOf(remaining)
+        val capped = candidates.filter { BigInteger.valueOf(it.target) * pool >= cap * total }
+        if (capped.isNotEmpty()) {
+            capped.forEach { targets[it.id] = personalLimit }
+            remaining -= personalLimit * capped.size
+            val ids = capped.mapTo(hashSetOf()) { it.id }
+            candidates = candidates.filterNot { it.id in ids }
+            continue
+        }
+        val remainders = candidates.map { player ->
+            val share = (BigInteger.valueOf(player.target) * pool).divideAndRemainder(total)
+            val rounded = share[0].toLong()
+            targets[player.id] = rounded
+            remaining -= rounded
+            player.id to share[1]
+        }
+        remainders.sortedWith(compareByDescending<Pair<Long, BigInteger>> { it.second }.thenBy { it.first })
+            .take(remaining.toInt()).forEach { (id, _) -> targets[id] = targets.getValue(id) + 1 }
+        break
+    }
+    return targets
 }
 
 internal fun validateConfig(config: TaskConfig): String? = with(config) {

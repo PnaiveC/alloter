@@ -62,6 +62,23 @@ class TaskStateTest {
         assertEquals(today, valid.task(task.id).schedule.records.first().issuedOn)
     }
 
+    @Test fun overlayCompletionIsAtomicAndUndoAllowsCompletingAgain() {
+        val initial = create(TaskState(), TaskDraft.example(Mode.DAILY, today), "task")
+        val task = initial.task("task")
+        val item = task.config.items.first()
+        val complete = initial.completeIssue(task.id, task.revision, 0, item.id, today)
+        val updated = complete.task(task.id)
+        val issued = updated.schedule.records.filter { it.issuedOn != null }
+        assertEquals(5, issued.size)
+        assertTrue(issued.all { it.portion.slot == 0 && it.portion.itemId == item.id })
+        assertEquals(complete, complete.completeIssue(task.id, updated.revision, 0, item.id, today))
+        assertTrue(runCatching { complete.completeIssue(task.id, updated.revision, 1, item.id, today) }.isFailure)
+        val undone = complete.changeIssue(task.id, updated.revision, issued.first().portion, false, today)
+        assertEquals(4, undone.task(task.id).schedule.records.count { it.issuedOn != null })
+        val again = undone.completeIssue(task.id, undone.task(task.id).revision, 0, item.id, today)
+        assertEquals(5, again.task(task.id).schedule.records.count { it.issuedOn != null })
+    }
+
     private fun create(state: TaskState, draft: TaskDraft, id: String): TaskState {
         val config = draft.configuration()
         val task = Task(id, 0, config, optimizeSchedule(config, today))

@@ -73,6 +73,7 @@ private fun Task.encode() = JSONObject()
     .put("items", JSONArray(config.items.map { named(it.id, it.name).put("weight", it.weight) }))
     .put("players", JSONArray(config.players.map { named(it.id, it.name).put("target", it.target) }))
     .put("budgetReached", schedule.budgetReached)
+    .put("targetsAdapted", schedule.targetsAdapted)
     .put("records", JSONArray(schedule.records.map {
         JSONObject().put("slot", it.portion.slot).put("itemId", it.portion.itemId)
             .put("playerId", it.portion.playerId).put("issuedOn", it.issuedOn?.toString() ?: JSONObject.NULL)
@@ -87,7 +88,7 @@ private fun JSONObject.decodeTask(): Task {
     )
     val schedule = Schedule(getJSONArray("records").rows().map {
         Distribution(Portion(it.getInt("slot"), it.getLong("itemId"), it.getLong("playerId")), it.dateOrNull("issuedOn"))
-    }, getBoolean("budgetReached"))
+    }, getBoolean("budgetReached"), optBoolean("targetsAdapted"))
     validateSchedule(config, schedule)?.let { error(it) }
     return Task(getString("id"), getLong("revision"), config, schedule)
 }

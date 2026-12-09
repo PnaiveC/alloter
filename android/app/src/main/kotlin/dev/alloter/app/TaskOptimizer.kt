@@ -8,7 +8,8 @@ internal fun optimizeSchedule(
     config: TaskConfig,
     today: LocalDate,
     locked: List<Distribution> = emptyList(),
-    nodeLimit: Int = 16_000
+    nodeLimit: Int = 16_000,
+    requireFull: Boolean = false
 ): Schedule {
     require(config.start != null) { "请先绑定活动日期" }
     validateSchedule(config, Schedule(locked), today, locked)?.let { error(it) }
@@ -33,9 +34,13 @@ internal fun optimizeSchedule(
             if (config.expired(slot, today)) 0 else STOCK_PER_SLOT - received[slot].size
         })
     }
-    val target = players.map { it.target }.toLongArray()
+    if (requireFull) validateFullAllocation(config, today)?.let { throw IllegalArgumentException(it) }
+    val adapted = requireFull && config.players.sumOf { it.target } != config.theoreticalTotal
+    val adjusted = if (adapted) config.adaptedTargets() else emptyMap()
+    val target = players.map { adjusted[it.id] ?: it.target }.toLongArray()
+    val relativeBases = target.map { it.coerceAtLeast(1) }.toLongArray()
     val relativeUnits = if (config.strategy == Strategy.RELATIVE) {
-        val divisors = target.map(BigInteger::valueOf)
+        val divisors = relativeBases.map(BigInteger::valueOf)
         val denominator = divisors.fold(BigInteger.ONE) { common, divisor ->
             common.divide(common.gcd(divisor)).multiply(divisor)
         }
@@ -65,7 +70,7 @@ internal fun optimizeSchedule(
     val required = assignments.map { it.size }
     val amount = base.sum() + supplies.indices.sumOf { required[it].toLong() * supplies[it].item.weight }
     val absoluteFloor = abs(amount - target.sum())
-    val scoreFloor = aggregateBound(config.strategy, target, absoluteFloor, relativeUnits)
+    val scoreFloor = aggregateBound(config.strategy, relativeBases, absoluteFloor, relativeUnits)
     var bestScore = evaluate(totals)
     val cells = supplies.indices.flatMap { item ->
         val limits = supplies[item].playerLimits(players.size)
@@ -175,8 +180,9 @@ internal fun optimizeSchedule(
     }
     val result = Schedule((locked + generated).sortedWith(compareBy(
         { it.portion.slot }, { it.portion.itemId }, { it.portion.playerId }
-    )), capped && bestScore > scoreFloor)
+    )), capped && bestScore > scoreFloor, adapted)
     validateSchedule(config, result, today, locked)?.let { error(it) }
+    if (requireFull) validateFullAllocation(config, today, result)?.let { error(it) }
     return result
 }
 

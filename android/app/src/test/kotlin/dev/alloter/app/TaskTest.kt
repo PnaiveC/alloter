@@ -98,10 +98,32 @@ class TaskTest {
         assertEquals(60, updated.records.count { it.status(config, today) == IssueStatus.PLANNED })
         assertNotNull(validateSchedule(config, updated.copy(records = updated.records - fixed.first()), today, fixed))
         assertNotNull(validateSchedule(config, updated.copy(records = updated.records + updated.records.last())))
-        assertTrue(runCatching { issued.changeIssue(fixed.first().portion, false, today) }.isFailure)
+        val undone = issued.changeIssue(firstIssued(issued), false, today)
+        assertEquals(IssueStatus.EXPIRED, undone.schedule.records.first { it.portion == firstIssued(issued) }
+            .status(config, today))
         val after = saturday.plusDays(8)
         assertEquals(issued.schedule.records.toSet(), optimizeSchedule(config, after, issued.locked(after)).records.toSet())
     }
+
+    @Test fun fullModeAdaptsTargetsAndRejectsUnavailableStock() {
+        val config = config(Mode.WEEKLY, listOf(2, 1), listOf(3, 1, 1, 1, 1, 1))
+        val adapted = config.adaptedTargets()
+        assertEquals(15L, adapted.values.sum())
+        assertTrue(adapted.values.all { it in 0..config.personalLimit })
+        val result = optimizeSchedule(config, monday, requireFull = true)
+        assertTrue(result.targetsAdapted)
+        assertEquals(10, result.records.size)
+        val daily = config(Mode.DAILY, listOf(1), List(5) { 1L })
+        assertTrue(runCatching { optimizeSchedule(daily, saturday.plusDays(1), requireFull = true) }.isFailure)
+        val tooFew = config.copy(players = config.players.take(4))
+        assertTrue(runCatching { optimizeSchedule(tooFew, monday, requireFull = true) }.isFailure)
+        assertEquals(1, TaskDraft.example(Mode.WEEKLY, monday).items.size)
+        assertEquals("星期六", daily.weekday(0))
+        assertEquals("星期日", daily.weekday(1))
+    }
+
+    private fun firstIssued(task: Task): Portion =
+        task.schedule.records.first { it.issuedOn != null }.portion
 
     @Test fun cappedSearchStillProducesMaximumValidStock() {
         val config = config(Mode.DAILY, listOf(8, 6, 4, 2), List(12) { 19L })

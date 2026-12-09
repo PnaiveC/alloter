@@ -28,6 +28,7 @@ internal data class TaskState(
         if (previous == null) {
             require(tasks.none { it.id == next.id }) { "该任务已保存" }
             require(!next.config.imported && next.config.start != null) { "新任务的配置无效" }
+            validateFullAllocation(next.config, today, next.schedule)?.let { error(it) }
         } else {
             check(previous.config == next.config) { "已保存的任务配置发生变化" }
         }
@@ -45,6 +46,13 @@ internal data class TaskState(
         val next = current(id, revision).changeIssue(portion, issued, today)
         validateSchedule(next.config, next.schedule)?.let { error(it) }
         return replace(next.copy(revision = revision + 1))
+    }
+
+    fun completeIssue(id: String, revision: Long, slot: Int, itemId: Long, today: LocalDate): TaskState {
+        val previous = current(id, revision)
+        val next = previous.completeIssue(slot, itemId, today)
+        validateSchedule(next.config, next.schedule)?.let { error(it) }
+        return if (previous == next) this else replace(next.copy(revision = revision + 1))
     }
 
     private fun current(id: String, revision: Long): Task = task(id).also {
