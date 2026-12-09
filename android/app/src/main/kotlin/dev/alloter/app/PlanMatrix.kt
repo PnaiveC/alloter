@@ -2,12 +2,12 @@ package dev.alloter.app
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.graphics.Color
 import android.os.Build
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.TextUtils
 import android.text.style.ForegroundColorSpan
+import android.text.style.StrikethroughSpan
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -20,10 +20,19 @@ import android.widget.ListView
 import android.widget.TextView
 
 @SuppressLint("ViewConstructor") // Created with a plan in MainActivity.
-internal class PlanMatrix(context: Context, plan: Plan) : FrameLayout(context) {
+internal class PlanMatrix(
+    context: Context,
+    task: Task,
+    private val summary: TaskSummary,
+    private val palette: Palette,
+    private val today: java.time.LocalDate
+) : FrameLayout(context) {
+    private val config = task.config
+    private val itemIndices = config.items.mapIndexed { index, item -> item.id to index }.toMap()
+    private val assignments = task.schedule.records.groupBy { it.portion.playerId to it.portion.slot }
     private val nameWidth = context.dp(112)
-    private val dayWidth = context.dp(76)
-    private val totalWidth = context.dp(64)
+    private val dayWidth = context.dp(92)
+    private val totalWidth = context.dp(100)
     private val rowHeight = context.dp(48)
     private val header = MatrixRow(heading = true)
     private val rows = ListView(context)
@@ -37,7 +46,7 @@ internal class PlanMatrix(context: Context, plan: Plan) : FrameLayout(context) {
 
     init {
         layoutDirection = LAYOUT_DIRECTION_LTR
-        background = context.rounded(surface, 8)
+        background = context.rounded(palette.card, 8)
         clipToOutline = true
         val table = context.column()
         table.addView(header, LinearLayout.LayoutParams(-1, rowHeight))
@@ -46,8 +55,8 @@ internal class PlanMatrix(context: Context, plan: Plan) : FrameLayout(context) {
         rows.setSelector(android.R.color.transparent)
         rows.isVerticalScrollBarEnabled = false
         rows.adapter = object : BaseAdapter() {
-            override fun getCount() = plan.players.size
-            override fun getItem(position: Int) = plan.players[position]
+            override fun getCount() = config.players.size
+            override fun getItem(position: Int) = config.players[position]
             override fun getItemId(position: Int) = getItem(position).id
             override fun hasStableIds() = true
             override fun areAllItemsEnabled() = false
@@ -60,7 +69,7 @@ internal class PlanMatrix(context: Context, plan: Plan) : FrameLayout(context) {
                 return row
             }
         }
-        viewport.addView(table, LayoutParams(nameWidth + DAY_COUNT * dayWidth + totalWidth, -1))
+        viewport.addView(table, LayoutParams(nameWidth + config.mode.slots * dayWidth + totalWidth, -1))
         addView(viewport, LayoutParams(-1, -1))
     }
 
@@ -71,8 +80,11 @@ internal class PlanMatrix(context: Context, plan: Plan) : FrameLayout(context) {
             isSingleLine = true
             ellipsize = TextUtils.TruncateAt.END
         }
-        private val days = List(DAY_COUNT) { cell("第 ${it + 1} 天") }
-        private val total = cell("总计")
+        private val days = List(config.mode.slots) { slot ->
+            val date = config.slotDate(slot)?.shortDate() ?: "第 ${slot + 1} 天"
+            cell(if (config.current(slot, today)) "$date\n今天" else date)
+        }
+        private val total = cell("预计 / 目标")
 
         init {
             val cells = LinearLayout(context).apply { setPadding(nameWidth, 0, 0, 0) }
@@ -81,8 +93,8 @@ internal class PlanMatrix(context: Context, plan: Plan) : FrameLayout(context) {
             addView(cells, LayoutParams(-1, -1))
             addView(name, LayoutParams(nameWidth, -1))
             if (heading) {
-                setBackgroundColor(surface)
-                name.setBackgroundColor(surface)
+                setBackgroundColor(palette.tint)
+                name.setBackgroundColor(palette.tint)
             } else {
                 layoutParams = AbsListView.LayoutParams(-1, rowHeight)
             }
@@ -92,29 +104,41 @@ internal class PlanMatrix(context: Context, plan: Plan) : FrameLayout(context) {
             name.translationX = offset.toFloat()
         }
 
-        fun bind(player: Allocation, index: Int) {
-            val rowColor = if (index % 2 == 0) 0xff172232.toInt() else 0xff1c293b.toInt()
+        fun bind(player: Participant, index: Int) {
+            val rowColor = if (index % 2 == 0) palette.card else palette.background
             setBackgroundColor(rowColor)
             name.setBackgroundColor(rowColor)
             name.text = player.name
-            total.text = context.getString(R.string.matrix_total, player.quota)
-            for ((day, mask) in player.days.withIndex()) {
-                val types = (0 until ITEM_COUNT).filter { mask and (1 shl it) != 0 }
-                val letters = types.joinToString(" ") { ('A' + it).toString() }
+            total.text = context.getString(R.string.matrix_total, summary.projected[player.id] ?: 0, player.target)
+            for (day in days.indices) {
+                val records = assignments[player.id to day].orEmpty()
+                    .sortedBy { itemIndices.getValue(it.portion.itemId) }
+                val letters = records.map { itemMark(itemIndices.getValue(it.portion.itemId)) }
                 val cell = days[day]
-                cell.text = if (types.isEmpty()) "—" else SpannableString(letters).apply {
-                    types.forEachIndexed { i, type ->
-                        setSpan(ForegroundColorSpan(itemColors[type]), i * 2, i * 2 + 1,
-                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                cell.text = if (records.isEmpty()) "—" else SpannableString(letters.joinToString(" ")).apply {
+                    var start = 0
+                    records.forEachIndexed { i, record ->
+                        val end = start + letters[i].length
+                        setSpan(ForegroundColorSpan(palette.item(itemIndices.getValue(record.portion.itemId))),
+                            start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        if (record.status(config, today) == IssueStatus.EXPIRED) {
+                            setSpan(StrikethroughSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        }
+                        start = end + 1
                     }
                 }
-                cell.contentDescription = "第 ${day + 1} 天，${letters.ifEmpty { "未领取" }}"
+                cell.contentDescription = "第 ${day + 1} 天，" + records.joinToString("，") {
+                    val item = config.items[itemIndices.getValue(it.portion.itemId)]
+                    "${item.name} ${it.status(config, today).title}"
+                }.ifEmpty { "未领取" }
             }
         }
 
         private fun cell(text: String): TextView =
-            context.label(text, 14, if (heading) Color.WHITE else muted, heading).apply {
+            context.label(text, 14, if (heading) palette.text else palette.subdued, heading).apply {
                 gravity = Gravity.CENTER
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
                 if (heading && Build.VERSION.SDK_INT >= 28) setAccessibilityHeading(true)
             }
     }

@@ -1,297 +1,360 @@
 package dev.alloter.app
 
-import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.DatePickerDialog
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.text.TextUtils
 import android.view.Gravity
-import android.view.View
 import android.view.WindowInsets
-import android.view.inputmethod.InputMethodManager
-import android.widget.Button
+import android.view.WindowInsetsController
 import android.widget.LinearLayout
 import android.widget.ProgressBar
-import android.widget.TextView
+import android.widget.ScrollView
 import android.widget.Toast
-import android.window.OnBackInvokedDispatcher
+import java.time.LocalDate
+import java.util.UUID
 import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
-    private val files by lazy { AllocationFiles(applicationContext) }
-    private lateinit var root: LinearLayout
-    private lateinit var body: LinearLayout
-    private lateinit var navigation: Button
-    private var editor: DraftEditor? = null
-    private var resultAction: Button? = null
-    private var resultStatus: TextView? = null
-    private var draft = Draft.example()
-    private var saved: Plan? = null
-    private var shown: Plan? = null
-    private var busy = true
-    private var draftRevision = 0
-    private var backCallbackCleanup: (() -> Unit)? = null
-
-    override fun onCreate(state: Bundle?) {
-        super.onCreate(state)
-        root = column().apply {
-            setBackgroundColor(screenColor)
-            isFocusableInTouchMode = true
-        }
-        val heading = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        heading.addView(label("道具分配助手", 22, ink, true), LinearLayout.LayoutParams(0, -2, 1f))
-        navigation = action("") {
-            if (shown != null) showEditor() else saved?.let(::showResult)
-        }
-        heading.addView(navigation, LinearLayout.LayoutParams(-2, -2))
-        root.addView(heading, LinearLayout.LayoutParams(-1, -2))
-        body = column()
-        root.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
-        setContentView(root)
-        applyInsets()
-        body.addView(ProgressBar(this), LinearLayout.LayoutParams(dp(36), dp(36)).apply {
-            gravity = Gravity.CENTER_HORIZONTAL
-            topMargin = dp(24)
-        })
-        refreshActions()
-        restore()
+    internal enum class Screen(val title: String) {
+        EDITOR("分配助手"), ISSUE("发放管理"), HISTORY("历史任务"), SETTINGS("设置"), RESULT("分配方案")
     }
 
-    private fun applyInsets() {
-        val side = dp(16)
+    private val files by lazy { TaskFiles(applicationContext) }
+    internal lateinit var palette: Palette
+        private set
+    internal lateinit var body: LinearLayout
+        private set
+    internal var state = TaskState()
+        private set
+    internal var mode = Mode.DAILY
+    internal var screen = Screen.EDITOR
+    internal var preview: TaskPreview? = null
+        private set
+    internal var issueSlot: Int? = null
+    internal var today = LocalDate.now()
+        private set
+    private var busy = true
+    private var storageError = false
+    private var pendingOverlay: String? = null
+    private var scroll: ScrollView? = null
+    private var unregisterBack: (() -> Unit)? = null
+    private val dates = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = refreshDate()
+    }
+
+    override fun onCreate(saved: Bundle?) {
+        palette = Palette.of(this)
+        setTheme(if (palette.dark) R.style.AppThemeDark else R.style.AppTheme)
+        super.onCreate(saved)
+        mode = saved?.getString("mode")?.let(Mode::valueOf) ?: Mode.DAILY
+        screen = saved?.getString("screen")?.let(Screen::valueOf) ?: Screen.EDITOR
+        pendingOverlay = saved?.getString("overlay")
+        issueSlot = saved?.getInt("slot", -1)?.takeIf { it >= 0 }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_DATE_CHANGED)
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+        }
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(dates, filter, RECEIVER_NOT_EXPORTED)
+        else registerReceiver(dates, filter)
+        render()
+        restore()
+        if (Build.VERSION.SDK_INT >= 33) {
+            val callback = android.window.OnBackInvokedCallback { navigateBack() }
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(0, callback)
+            unregisterBack = { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(callback) }
+        }
+    }
+
+    override fun onSaveInstanceState(out: Bundle) {
+        super.onSaveInstanceState(out)
+        out.putString("mode", mode.name)
+        out.putString("screen", if (preview != null) Screen.EDITOR.name else screen.name)
+        out.putString("overlay", pendingOverlay)
+        out.putInt("slot", issueSlot ?: -1)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshDate()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val next = Palette.of(this)
+        if (next != palette) applyPalette(next) else body.requestLayout()
+    }
+
+    override fun onDestroy() {
+        unregisterBack?.invoke()
+        unregisterReceiver(dates)
+        super.onDestroy()
+    }
+
+    private fun refreshDate() {
+        if (!busy && today != LocalDate.now()) render(preserveScroll = true)
+    }
+
+    private fun restore() {
+        worker.execute {
+            val result = runCatching { files.read() }
+            onScreen {
+                busy = false
+                storageError = result.isFailure
+                result.onSuccess {
+                    state = it
+                    if (it.migrationWarning) message("部分旧数据无法读取，原文件已保留")
+                }
+                render()
+            }
+        }
+    }
+
+    internal fun render(preserveScroll: Boolean = false) {
+        val offset = if (preserveScroll) scroll?.scrollY ?: 0 else 0
+        scroll = null
+        today = LocalDate.now()
+        val root = column().apply { setBackgroundColor(palette.background) }
+        val heading = row()
+        heading.addView(title("道具分配助手", 23), LinearLayout.LayoutParams(0, dp(54), 1f))
+        heading.addView(button("主题") { chooseTheme() })
+        root.addView(heading)
+        body = column()
+        root.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
+        val bottom = row()
+        for (tab in listOf(Screen.EDITOR, Screen.ISSUE, Screen.HISTORY, Screen.SETTINGS)) {
+            bottom.weighted(button(tab.title, screen == tab) { show(tab) })
+        }
+        root.addView(bottom)
+        setContentView(root)
         if (Build.VERSION.SDK_INT >= 30) {
+            val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            window.insetsController?.setSystemBarsAppearance(if (palette.dark) 0 else light, light)
             root.setOnApplyWindowInsetsListener { view, insets ->
-                val safe = insets.getInsets(
-                    WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or
-                        WindowInsets.Type.ime()
-                )
-                view.setPadding(side + safe.left, dp(4) + safe.top, side + safe.right, safe.bottom + dp(8))
+                val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or
+                    WindowInsets.Type.ime())
+                view.setPadding(dp(12) + safe.left, dp(4) + safe.top, dp(12) + safe.right, dp(6) + safe.bottom)
                 insets
             }
             root.requestApplyInsets()
         } else {
             root.fitsSystemWindows = true
-            body.setPadding(side, 0, side, dp(8))
-            (navigation.parent as View).setPadding(side, dp(4), side, 0)
+            root.setPadding(dp(12), dp(4), dp(12), dp(6))
         }
-    }
-
-    private fun restore() {
-        worker.execute {
-            val restoredDraft = runCatching { files.readDraft() }
-            val restoredPlan = runCatching { files.readPlan() }
-            onScreen {
-                draft = restoredDraft.getOrNull() ?: Draft.example()
-                saved = restoredPlan.getOrNull()
-                busy = false
-                showEditor()
-                val warnings = listOfNotNull(
-                    if (restoredDraft.isFailure) "草稿无法读取，已载入示例" else null,
-                    if (restoredPlan.isFailure) "已保存的方案无法恢复" else null
-                )
-                if (warnings.isNotEmpty()) message(warnings.joinToString("，"))
+        when {
+            busy -> {
+                body.addView(ProgressBar(this), LinearLayout.LayoutParams(dp(36), dp(36)).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    topMargin = dp(24)
+                })
+                body.addView(detail("处理中…").apply { gravity = Gravity.CENTER })
+            }
+            storageError -> {
+                body.addView(detail("无法读取任务数据，请检查存储后重试。"))
+                body.addView(control(palette, "重试") { busy = true; render(); restore() })
+            }
+            else -> when (screen) {
+                Screen.EDITOR -> renderEditor()
+                Screen.ISSUE -> renderIssues()
+                Screen.HISTORY -> renderHistory()
+                Screen.RESULT -> renderResult()
+                Screen.SETTINGS -> scrollBody().addCard(card(palette).apply {
+                    addView(title("主题"))
+                    val choices = row()
+                    for (option in ThemeChoice.entries) choices.weighted(
+                        button(option.title, ThemeChoice.read(this@MainActivity) == option) { setAppearance(option) }
+                    )
+                    addView(choices)
+                })
             }
         }
+        restoreScroll(offset)
     }
 
-    private fun showEditor() {
-        shown = null
-        updateBackCallback()
-        resultAction = null
-        resultStatus = null
-        body.removeAllViews()
-        val next = DraftEditor(this, draft, ::saveDraft, ::generate)
-        editor = next
-        body.addView(next, LinearLayout.LayoutParams(-1, -1))
-        root.requestFocus()
-        refreshActions()
+    internal fun show(next: Screen) {
+        screen = next
+        preview = null
+        render()
     }
 
-    private fun showResult(plan: Plan) {
-        shown = plan
-        updateBackCallback()
-        editor = null
-        body.removeAllViews()
-        body.addView(action("重新生成", ::generate), LinearLayout.LayoutParams(-2, -2))
-        resultStatus = label("", 14, success).also { body.addView(it) }
-        body.addView(PlanMatrix(this, plan), LinearLayout.LayoutParams(-1, 0, 1f).apply {
-            topMargin = dp(8)
-            bottomMargin = dp(6)
+    internal fun addModes() {
+        val switch = row()
+        for (option in Mode.entries) switch.weighted(button(option.title, option == mode) {
+            mode = option
+            issueSlot = null
+            render()
         })
-        val legend = LinearLayout(this)
-        for ((index, item) in plan.items.withIndex()) {
-            legend.addView(label("${'A' + index}  $item", 13, itemColors[index], true).apply {
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-                tooltipText = item
-                setPadding(dp(4), 0, dp(4), 0)
-            }, LinearLayout.LayoutParams(0, -2, 1f))
-        }
-        body.addView(legend)
-        resultAction = action("") {
-            if (shown === saved) openOverlay() else confirmPlan(plan)
-        }.also { body.addView(it, LinearLayout.LayoutParams(-1, -2)) }
-        refreshActions()
+        body.addView(switch, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
     }
 
-    private fun refreshActions() {
-        val plan = shown
-        navigation.text = if (plan != null) "返回配置" else "已保存"
-        navigation.visibility = if (plan != null || saved != null) View.VISIBLE else View.GONE
-        navigation.isEnabled = !busy
-        editor?.setBusy(busy)
-        if (plan != null) {
-            val stored = saved === plan
-            val status = when {
-                busy -> "处理中…"
-                stored -> "已保存"
-                else -> "待确认保存"
-            }
-            resultStatus?.text = getString(R.string.plan_status, TOTAL_STOCK, status)
-            resultAction?.text = if (stored) "开启游戏浮窗" else "保存分配方案"
-            resultAction?.isEnabled = !busy
+    internal fun scrollBody(): LinearLayout {
+        val content = column()
+        val view = ScrollView(this).apply {
+            isFillViewport = true
+            addView(content)
         }
+        scroll = view
+        body.addView(view, LinearLayout.LayoutParams(-1, 0, 1f))
+        return content
     }
 
-    private fun saveDraft(next: Draft) {
-        draft = next
-        val revision = ++draftRevision
+    internal fun edit(draft: TaskDraft) {
+        state = state.copy(drafts = state.drafts + (draft.mode to draft))
+        render(preserveScroll = true)
         worker.execute {
-            runCatching { files.writeDraft(next) }.onFailure {
-                onScreen { if (revision == draftRevision) message("草稿保存失败，请检查设备存储") }
-            }
+            runCatching { files.update { it.copy(drafts = it.drafts + (draft.mode to draft)) } }
+                .onFailure { onScreen { message("草稿保存失败，请检查设备存储") } }
         }
     }
 
-    private fun generate() {
-        if (busy) return
-        val input = draft
-        validateDraft(input)?.let {
-            message(it)
-            return
-        }
-        getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(root.windowToken, 0)
-        root.requestFocus()
+    internal fun generate(config: TaskConfig, previous: Task? = null) {
+        val date = LocalDate.now()
         busy = true
-        refreshActions()
+        render()
         worker.execute {
-            val result = runCatching { generatePlan(input) }
+            val result = runCatching {
+                val schedule = optimizeSchedule(config, date, previous?.locked(date).orEmpty())
+                TaskPreview(
+                    Task(previous?.id ?: UUID.randomUUID().toString(), previous?.revision ?: 0, config, schedule),
+                    date, previous?.revision
+                )
+            }
             onScreen {
                 busy = false
-                when {
-                    result.isFailure -> message("生成失败：${result.exceptionOrNull()?.message.orEmpty()}")
-                    draft !== input -> message("配置已修改，请重新生成")
-                    else -> showResult(result.getOrThrow())
-                }
-                refreshActions()
+                result.onSuccess { preview = it; screen = Screen.RESULT }
+                    .onFailure { message(it.message ?: "无法生成方案") }
+                render()
             }
         }
     }
 
-    private fun confirmPlan(plan: Plan) {
-        if (busy) return
-        AlertDialog.Builder(this)
-            .setTitle(if (saved == null) "保存方案？" else "替换已保存方案？")
-            .setMessage("保存后，游戏浮窗将查询这份分配方案。")
-            .setNegativeButton("取消", null)
-            .setPositiveButton("确认保存") { _, _ -> savePlan(plan) }
-            .show()
-    }
-
-    private fun savePlan(plan: Plan) {
+    internal fun mutate(feedback: String? = null, keepScroll: Boolean = false, update: (TaskState) -> TaskState) {
+        val offset = if (keepScroll) scroll?.scrollY ?: 0 else 0
         busy = true
-        refreshActions()
+        render()
         worker.execute {
-            val result = runCatching { files.writePlan(plan) }
-            runOnUiThread {
-                if (result.isSuccess) OverlayService.onPlanSaved?.invoke()
-                if (isDestroyed || isFinishing) return@runOnUiThread
+            val result = runCatching { files.update(update) }
+            if (result.isSuccess) runOnUiThread { OverlayService.onTaskChanged?.invoke() }
+            onScreen {
                 busy = false
-                if (result.isSuccess) {
-                    saved = plan
-                    message("分配方案已保存")
-                } else {
-                    message("方案保存失败，请重试")
-                }
-                refreshActions()
+                result.onSuccess {
+                    state = it
+                    preview = null
+                    feedback?.let(::message)
+                }.onFailure { message(it.message ?: "保存失败，请重试") }
+                render()
+                restoreScroll(offset)
             }
         }
     }
 
-    private fun openOverlay() {
-        if (Settings.canDrawOverlays(this)) {
-            launchOverlay()
-            return
+    private fun restoreScroll(offset: Int) {
+        if (offset != 0) scroll?.let { view -> view.post { view.scrollTo(0, offset) } }
+    }
+
+    private fun chooseTheme() {
+        val options = ThemeChoice.entries
+        AlertDialog.Builder(this).setTitle("主题").setSingleChoiceItems(
+            options.map { it.title }.toTypedArray(), ThemeChoice.read(this).ordinal
+        ) { dialog, index ->
+            dialog.dismiss()
+            setAppearance(options[index])
+        }.setNegativeButton("取消", null).show()
+    }
+
+    private fun setAppearance(choice: ThemeChoice) {
+        choice.store(this)
+        applyPalette(Palette.of(this))
+    }
+
+    private fun applyPalette(next: Palette) {
+        palette = next
+        setTheme(if (palette.dark) R.style.AppThemeDark else R.style.AppTheme)
+        OverlayService.onTaskChanged?.invoke()
+        render(preserveScroll = true)
+    }
+
+    internal fun openOverlay(id: String) {
+        pendingOverlay = id
+        if (Settings.canDrawOverlays(this)) launchOverlay()
+        else confirm("允许显示在其他应用上层", "请在系统设置中为道具分配助手开启浮窗权限。", "打开设置") {
+            @Suppress("DEPRECATION")
+            runCatching {
+                startActivityForResult(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")),
+                    OVERLAY_SETTINGS)
+            }.onFailure { message("无法打开系统授权设置") }
         }
-        AlertDialog.Builder(this)
-            .setTitle("允许显示在其他应用上层")
-            .setMessage("在系统设置中为「道具分配助手」开启权限，返回后即可启动浮窗。")
-            .setNegativeButton("取消", null)
-            .setPositiveButton("打开设置") { _, _ -> openOverlaySettings() }
-            .show()
     }
 
-    @Suppress("DEPRECATION")
-    private fun openOverlaySettings() {
-        val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
-        runCatching { startActivityForResult(intent, OVERLAY_SETTINGS) }
-            .onFailure { message("无法打开系统授权设置") }
-    }
-
-    @Deprecated("Overrides platform Activity result dispatch for overlay settings")
+    @Deprecated("Platform result dispatch for overlay settings")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == OVERLAY_SETTINGS) {
-            if (Settings.canDrawOverlays(this)) launchOverlay()
-            else message("未获得悬浮窗权限。仍可查看和保存方案。")
+        if (requestCode != OVERLAY_SETTINGS) return
+        if (Settings.canDrawOverlays(this)) launchOverlay()
+        else {
+            pendingOverlay = null
+            message("未获得悬浮窗权限。仍可查看和保存任务。")
         }
     }
 
     private fun launchOverlay() {
-        if (saved == null) {
-            message("请先保存分配方案")
-            return
+        val id = pendingOverlay ?: return
+        pendingOverlay = null
+        runCatching {
+            startForegroundService(Intent(this, OverlayService::class.java).putExtra(OverlayService.TASK_ID, id))
+        }.onFailure { message("浮窗启动失败，请检查权限后重试") }
+    }
+
+    internal fun confirm(title: String, detail: String, action: String, click: () -> Unit) {
+        AlertDialog.Builder(this).setTitle(title).setMessage(detail).setNegativeButton("取消", null)
+            .setPositiveButton(action) { _, _ -> click() }.show()
+    }
+
+    internal fun pickDate(date: LocalDate, apply: (LocalDate) -> Unit) {
+        DatePickerDialog(this, { _, year, month, day -> apply(LocalDate.of(year, month + 1, day)) },
+            date.year, date.monthValue - 1, date.dayOfMonth).show()
+    }
+
+    internal fun row() = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+    internal fun title(value: String, size: Int = 17) = label(value, size, palette.text, true).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(2), dp(4), dp(2), dp(4))
+    }
+    internal fun detail(value: String, warning: Boolean = false) =
+        label(value, 14, if (warning) palette.alert else palette.subdued).apply {
+            setPadding(dp(2), dp(4), dp(2), dp(4))
         }
-        runCatching { startForegroundService(Intent(this, OverlayService::class.java)) }
-            .onSuccess { message("可切换至游戏，点击悬浮球查询") }
-            .onFailure { message("浮窗启动失败，请检查权限后重试") }
+    internal fun button(value: String, selected: Boolean = false, click: () -> Unit) =
+        control(palette, value, selected, click).apply { isEnabled = !busy && !storageError }
+    internal fun message(value: String) = Toast.makeText(this, value, Toast.LENGTH_SHORT).show()
+    private fun onScreen(update: () -> Unit) = runOnUiThread { if (!isDestroyed && !isFinishing) update() }
+
+    @android.annotation.SuppressLint("GestureBackNavigation") // API 33+ uses the platform dispatcher above.
+    @Deprecated("Platform fallback on versions below API 33")
+    override fun onBackPressed() = navigateBack()
+
+    private fun navigateBack() {
+        if (busy) return
+        if (screen == Screen.EDITOR) finish()
+        else show(if (preview?.replaceRevision != null) Screen.ISSUE else Screen.EDITOR)
     }
 
-    private fun updateBackCallback() {
-        backCallbackCleanup?.invoke()
-        backCallbackCleanup = null
-        if (Build.VERSION.SDK_INT >= 33 && shown != null) {
-            val dispatcher = onBackInvokedDispatcher
-            val callback = android.window.OnBackInvokedCallback { if (!busy) showEditor() }
-            dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
-            backCallbackCleanup = { dispatcher.unregisterOnBackInvokedCallback(callback) }
-        }
+    private companion object {
+        const val OVERLAY_SETTINGS = 301
+        val worker = Executors.newSingleThreadExecutor()
     }
+}
 
-    @SuppressLint("GestureBackNavigation") // API 33+ uses OnBackInvokedDispatcher.
-    @Suppress("DEPRECATION")
-    @Deprecated("Handles the back button on Android 12 and earlier")
-    override fun onBackPressed() {
-        if (shown == null) super.onBackPressed() else if (!busy) showEditor()
-    }
-
-    override fun onDestroy() {
-        backCallbackCleanup?.invoke()
-        super.onDestroy()
-    }
-
-    private fun onScreen(update: () -> Unit) {
-        runOnUiThread { if (!isDestroyed && !isFinishing) update() }
-    }
-
-    private fun message(text: String) = Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
-
-    companion object {
-        private const val OVERLAY_SETTINGS = 1
-        private val worker = Executors.newSingleThreadExecutor()
-    }
+internal fun LinearLayout.weighted(view: android.view.View) {
+    addView(view, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = context.dp(3) })
 }

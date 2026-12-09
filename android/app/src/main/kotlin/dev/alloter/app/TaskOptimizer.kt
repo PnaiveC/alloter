@@ -37,14 +37,20 @@ internal fun optimizeSchedule(
     val totals = base.copyOf()
     val perPlayer = Array(supplies.size) { IntArray(players.size) }
     var assignments = supplies.mapIndexed { index, supply ->
-        val allowed = supply.playerLimits(players.size)
-        val order = players.indices.sortedWith(compareByDescending<Int> { target[it] - totals[it] })
-        val seed = supply.match(allowed, order)
-        for ((_, player) in seed) {
-            perPlayer[index][player]++
-            totals[player] += supply.item.weight
+        val counts = perPlayer[index]
+        val weight = supply.item.weight.toLong()
+        val order = compareBy<Int> { abs(target[it] - totals[it] - weight) - abs(target[it] - totals[it]) }
+            .thenByDescending { target[it] - totals[it] }.thenBy { counts[it] }
+        for (slot in supply.eligible.indices) {
+            val chosen = supply.eligible[slot].sortedWith(order).take(supply.capacity[slot])
+            for (player in chosen) {
+                counts[player]++
+                totals[player] += weight
+            }
         }
-        seed
+        // Slot-local choices give a feasible maximum count vector. Reconstruct
+        // it through the same flow used to validate count vectors in the search.
+        supply.match(counts)
     }
     val required = assignments.map { it.size }
     var bestScore = score(config.strategy, target, totals)
@@ -171,7 +177,7 @@ private class ItemSupply(val item: Item, val eligible: Array<IntArray>, val capa
 
     // The source limits each time slot, unit edges enforce uniqueness, and the
     // player-to-sink capacities are either upper bounds or an exact count vector.
-    fun match(limits: IntArray, order: List<Int> = limits.indices.toList()): MutableList<Match> {
+    fun match(limits: IntArray): MutableList<Match> {
         val slots = capacity.size
         val source = slots + limits.size
         val sink = source + 1
@@ -181,11 +187,11 @@ private class ItemSupply(val item: Item, val eligible: Array<IntArray>, val capa
             if (capacity[slot] == 0) continue
             graph.add(source, slot, capacity[slot])
             val allowed = eligible[slot].toHashSet()
-            for (player in order) if (limits[player] > 0 && player in allowed) {
+            for (player in limits.indices) if (limits[player] > 0 && player in allowed) {
                 edges.add(Match(slot, player) to graph.add(slot, slots + player, 1))
             }
         }
-        for (player in order) if (limits[player] > 0) graph.add(slots + player, sink, limits[player])
+        for (player in limits.indices) if (limits[player] > 0) graph.add(slots + player, sink, limits[player])
         graph.maximize(source, sink)
         return edges.mapNotNullTo(mutableListOf()) { (match, edge) -> match.takeIf { edge.capacity == 0 } }
     }

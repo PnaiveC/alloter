@@ -1,12 +1,17 @@
 <resources>
     <string name="app_name">道具分配助手</string>
-    <string name="draft_total">%1$d / %2$d 份 · %3$s</string>
-    <string name="plan_status">校验通过 · %1$d 份 · %2$s</string>
-    <string name="matrix_total">%1$d</string>
-    <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
-        <item name="android:colorAccent">#8abfff</item>
-        <item name="android:windowBackground">#101721</item>
-        <item name="android:statusBarColor">#101721</item>
-        <item name="android:navigationBarColor">#101721</item>
+    <string name="matrix_total">%1$d / %2$d</string>
+    <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">#08756c</item>
+        <item name="android:windowBackground">#eff7f5</item>
+        <item name="android:statusBarColor">#eff7f5</item>
+        <item name="android:navigationBarColor">#101b20</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+    <style name="AppThemeDark" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:colorAccent">#2dd4bf</item>
+        <item name="android:windowBackground">#101b20</item>
+        <item name="android:statusBarColor">#101b20</item>
+        <item name="android:navigationBarColor">#101b20</item>
     </style>
 </resources>

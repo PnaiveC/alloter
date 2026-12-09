@@ -8,17 +8,9 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import kotlin.math.roundToInt
 
-internal val ink = 0xffedf4fe.toInt()
-internal val muted = 0xffa8b9cd.toInt()
-internal val screenColor = 0xff101721.toInt()
-internal val surface = 0xff233145.toInt()
-internal val success = 0xff56d5a8.toInt()
-internal val warning = 0xffffbf85.toInt()
-internal val itemColors = intArrayOf(0xff78b5ff.toInt(), 0xff56d5a8.toInt(), 0xffffbf65.toInt())
-
 internal fun Context.dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
 
-internal fun Context.label(value: String, size: Int = 14, color: Int = ink, bold: Boolean = false) =
+internal fun Context.label(value: String, size: Int = 14, color: Int, bold: Boolean = false) =
     TextView(this).apply {
         text = value
         textSize = size.toFloat()
