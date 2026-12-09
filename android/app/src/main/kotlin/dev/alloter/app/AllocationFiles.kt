@@ -56,21 +56,22 @@ internal class AllocationFiles(context: Context) {
     private fun read(name: String): JSONObject? =
         File(dir, name).takeIf { it.exists() }?.readText(Charsets.UTF_8)?.let(::JSONObject)
 
-    private fun write(name: String, json: JSONObject) {
-        val file = File(dir, name)
-        val temporary = File.createTempFile(name, ".new", dir)
-        try {
-            FileOutputStream(temporary).use { output ->
-                output.write(json.toString().toByteArray(Charsets.UTF_8))
-                output.fd.sync()
-            }
-            Files.move(
-                temporary.toPath(), file.toPath(),
-                StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING
-            )
-        } finally {
-            temporary.delete()
+    private fun write(name: String, json: JSONObject) = writeAtomically(File(dir, name), json)
+}
+
+internal fun writeAtomically(file: File, json: JSONObject) {
+    val temporary = File.createTempFile(file.name, ".new", file.parentFile)
+    try {
+        FileOutputStream(temporary).use { output ->
+            output.write(json.toString().toByteArray(Charsets.UTF_8))
+            output.fd.sync()
         }
+        Files.move(
+            temporary.toPath(), file.toPath(),
+            StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING
+        )
+    } finally {
+        temporary.delete()
     }
 }
 
