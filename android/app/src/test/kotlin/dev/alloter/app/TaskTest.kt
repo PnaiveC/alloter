@@ -38,7 +38,33 @@ class TaskTest {
         assertEquals("1", ItemInput(1, "A").weight)
         val draft = task.copyDraft(monday)
         assertTrue(runCatching { draft.copy(players = listOf(PlayerInput(1, "玩家", "33"))).configuration() }.isFailure)
-        assertTrue(runCatching { draft.copy(players = listOf(PlayerInput(1, "玩家", "0"))).configuration() }.isFailure)
+        assertTrue(runCatching { draft.copy(players = listOf(PlayerInput(1, "玩家", "-1"))).configuration() }.isFailure)
+    }
+
+    @Test fun zeroTargetsStayInRosterAndNeverReceiveStock() {
+        for (mode in Mode.entries) {
+            val original = config(mode, listOf(2), listOf(0, 1, 1, 1, 1, 1))
+            val task = original.copyDraft(monday).configuration()
+            assertEquals(original.players, task.players)
+            assertEquals(0L, task.adaptedTargets().getValue(0L))
+            val result = optimizeSchedule(task, monday, requireFull = true)
+            assertNull(validateFullAllocation(task, monday, result))
+            assertNull(validateSchedule(task, result, monday))
+            assertTrue(result.records.none { it.portion.playerId == 0L })
+            assertNotNull(validateSchedule(task, Schedule(listOf(Distribution(Portion(0, 0, 0))))))
+            assertNotNull(validateFullAllocation(task.copy(players = task.players.dropLast(1)), monday))
+        }
+    }
+
+    @Test fun playerNamesUseRowNumbersAndStrictPrefixes() {
+        assertEquals("玩家1", nextPlayerName(emptyList()))
+        assertEquals("玩家3", nextPlayerName(listOf(PlayerInput(7, " 玩家2 ", "0"))))
+        val names = savedPlayerNames(" 小王 \n小王\n\n王小明\nAlpha Beta")
+        assertEquals(listOf("小王", "王小明", "Alpha Beta"), names)
+        assertEquals(listOf("小王"), matchingNames(names, "小"))
+        assertEquals(listOf("Alpha Beta"), matchingNames(names, "al"))
+        assertTrue(matchingNames(names, "Beta").isEmpty())
+        assertTrue(matchingNames(names, "").isEmpty())
     }
 
     @Test fun undersizedRosterAndIndivisibleQuota() {

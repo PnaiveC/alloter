@@ -56,8 +56,8 @@ internal data class TaskDraft(
         val savedPlayers = players.mapIndexed { index, player ->
             val name = player.name.trim()
             require(name.isNotEmpty()) { "请填写第 ${index + 1} 名玩家的名称" }
-            val target = parseQuota(player.quota)?.takeIf { it in 1..limit }
-            require(target != null) { "${name}的目标额度须为 1 至 $limit 的整数" }
+            val target = parseQuota(player.quota)?.takeIf { it in 0..limit }
+            require(target != null) { "${name}的目标额度须为 0 至 $limit 的整数" }
             Participant(player.id, name, target)
         }
         val config = TaskConfig(mode, start, savedItems, savedPlayers, strategy)
@@ -105,7 +105,7 @@ internal data class TaskConfig(
     fun copyDraft(today: LocalDate): TaskDraft = TaskDraft(
         mode, mode.defaultStart(today),
         items.map { ItemInput(it.id, it.name, it.weight.toString()) },
-        players.filter { it.target > 0 }.map { PlayerInput(it.id, it.name, it.target.toString()) },
+        players.map { PlayerInput(it.id, it.name, it.target.toString()) },
         strategy
     )
 }
@@ -165,7 +165,7 @@ internal data class Task(
 
 internal fun validateFullAllocation(config: TaskConfig, today: LocalDate, schedule: Schedule? = null): String? =
     when {
-        config.players.count { it.target > 0 } < STOCK_PER_SLOT -> "每种道具需要发完 5 份，请添加至少 5 名玩家"
+        config.players.count { it.target > 0 } < STOCK_PER_SLOT -> "每种道具需要发完 5 份，至少需要 5 名目标额度大于 0 的玩家"
         (0 until config.mode.slots).any { config.expired(it, today) } ->
             "所选周期已有库存过期，请选择尚未失效的周期"
         schedule != null && schedule.records.size.toLong() != config.mode.slots.toLong() *
@@ -177,9 +177,9 @@ internal fun validateFullAllocation(config: TaskConfig, today: LocalDate, schedu
 // exceeding anyone's theoretical limit. These targets guide the optimizer only.
 internal fun TaskConfig.adaptedTargets(): Map<Long, Long> {
     if (players.sumOf { it.target } == theoreticalTotal) return players.associate { it.id to it.target }
-    val targets = linkedMapOf<Long, Long>()
+    val targets = players.associateTo(linkedMapOf()) { it.id to 0L }
     var remaining = theoreticalTotal
-    var candidates = players
+    var candidates = players.filter { it.target > 0 }
     val cap = BigInteger.valueOf(personalLimit)
     while (candidates.isNotEmpty()) {
         val total = candidates.fold(BigInteger.ZERO) { sum, player -> sum + BigInteger.valueOf(player.target) }
@@ -216,7 +216,7 @@ internal fun validateConfig(config: TaskConfig): String? = with(config) {
         players.distinctBy { it.id }.size != players.size -> "玩家标识重复"
         players.distinctBy { it.name.trim() }.size != players.size -> "玩家名称重复"
         players.any {
-            it.name.isBlank() || it.target !in (if (imported) 0L else 1L)..personalLimit
+            it.name.isBlank() || it.target !in 0L..personalLimit
         } -> "玩家目标额度无效"
         else -> null
     }

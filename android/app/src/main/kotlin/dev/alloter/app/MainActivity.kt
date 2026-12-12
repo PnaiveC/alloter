@@ -167,13 +167,13 @@ class MainActivity : Activity() {
             root.setOnApplyWindowInsetsListener { view, insets ->
                 val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or
                     WindowInsets.Type.ime())
-                view.setPadding(dp(12) + safe.left, dp(4) + safe.top, dp(12) + safe.right, dp(6) + safe.bottom)
+                view.setPadding(dp(16) + safe.left, dp(8) + safe.top, dp(16) + safe.right, dp(8) + safe.bottom)
                 insets
             }
             root.requestApplyInsets()
         } else {
             root.fitsSystemWindows = true
-            root.setPadding(dp(12), dp(4), dp(12), dp(6))
+            root.setPadding(dp(16), dp(8), dp(16), dp(8))
         }
         when {
             busy -> {
@@ -440,5 +440,5 @@ class MainActivity : Activity() {
 }
 
 internal fun LinearLayout.weighted(view: android.view.View) {
-    addView(view, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = context.dp(3) })
+    addView(view, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = context.dp(6) })
 }

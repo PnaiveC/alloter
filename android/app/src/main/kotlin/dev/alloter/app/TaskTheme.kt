@@ -100,11 +100,11 @@ internal fun Context.navigationControl(palette: Palette, title: String, selected
 
 internal fun Context.card(palette: Palette): LinearLayout = column().apply {
     background = rounded(palette.card, 16)
-    setPadding(dp(14), dp(12), dp(14), dp(12))
+    setPadding(dp(16), dp(16), dp(16), dp(16))
 }
 
 internal fun LinearLayout.addCard(card: LinearLayout) {
-    addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = context.dp(12) })
+    addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = context.dp(16) })
 }
 
 internal fun LocalDate.shortDate(): String = "${monthValue}月${dayOfMonth}日"

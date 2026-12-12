@@ -7,7 +7,10 @@ import android.text.InputType
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
+import android.widget.ArrayAdapter
+import android.widget.AutoCompleteTextView
 import android.widget.EditText
+import android.widget.Filter
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import java.time.LocalDate
@@ -88,24 +91,34 @@ internal fun MainActivity.renderEditor() {
         })
     })
 
+    val names = savedPlayerNames(getSharedPreferences("players", 0).getString("names", "").orEmpty())
     val people = card(palette)
     people.addView(row().apply {
-        addView(title("人员目标"), LinearLayout.LayoutParams(0, -2, 1f))
+        weighted(title("人员目标"))
+        addView(button("常用名单") { editPlayerNames(names) },
+            LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) })
         addView(button("添加玩家") {
             val current = currentDraft()
             val id = (current.players.maxOfOrNull { it.id } ?: 0) + 1
-            edit(current.copy(players = current.players + PlayerInput(id, "", "1")))
+            edit(current.copy(players = current.players + PlayerInput(id, nextPlayerName(current.players), "1")))
         })
     })
     people.addView(detail(if (draft.personalLimit == 0L) "添加道具后可设置目标额度"
-        else "个人目标范围  1–${draft.personalLimit}"))
+        else "目标 0–${draft.personalLimit}，填 0 不参与分配"))
     people.addView(row().apply {
         weighted(detail("玩家名称"))
         addView(detail("目标额度"), dp(92), -2)
         addView(android.view.View(this@renderEditor), dp(54), 1)
     })
     draft.players.forEach { player ->
-        val name = field("玩家名称", player.name)
+        val name = AutoCompleteTextView(this).apply {
+            hint = "玩家名称"
+            setSingleLine()
+            setText(player.name, false)
+            setSelectAllOnFocus(true)
+            threshold = 1
+            if (names.isNotEmpty()) setAdapter(PlayerNameAdapter(this@renderEditor, names))
+        }
         val quota = field("目标额度", player.quota, numeric = true)
         fun savePlayer() {
             val current = currentDraft()
@@ -118,8 +131,9 @@ internal fun MainActivity.renderEditor() {
         name.observeEdit(::savePlayer)
         quota.observeEdit(::savePlayer)
         people.addView(row().apply {
+            setPadding(0, dp(4), 0, dp(4))
             weighted(name)
-            addView(quota, dp(92), -2)
+            addView(quota, LinearLayout.LayoutParams(dp(86), -2).apply { marginEnd = dp(6) })
             addView(button("删除") {
                 val current = currentDraft()
                 edit(current.copy(players = current.players.filterNot { it.id == player.id }))
@@ -178,6 +192,47 @@ private fun MainActivity.editItem(draft: TaskDraft, item: ItemInput?) {
             }
         }
     }
+}
+
+private fun MainActivity.editPlayerNames(names: List<String>) {
+    val input = EditText(this).apply {
+        hint = "每行一个玩家名，清空可删除全部"
+        minLines = 4
+        maxLines = 8
+        gravity = Gravity.TOP or Gravity.START
+        setText(names.joinToString("\n"))
+    }
+    AlertDialog.Builder(this).setTitle("常用名单").setView(column().apply {
+        setPadding(dp(20), dp(8), dp(20), dp(8))
+        addView(detail("每行一个名字，保存后可在玩家名称栏输入开头几个字补全。"))
+        addView(input)
+    }).setNegativeButton("取消", null).setPositiveButton("保存") { _, _ ->
+        val value = savedPlayerNames(input.text.toString()).joinToString("\n")
+        getSharedPreferences("players", 0).edit().putString("names", value).apply()
+        render(preserveScroll = true)
+    }.show()
+}
+
+private class PlayerNameAdapter(context: android.content.Context, names: List<String>) :
+    ArrayAdapter<String>(context, android.R.layout.simple_dropdown_item_1line) {
+    private val prefixFilter = object : Filter() {
+        override fun performFiltering(constraint: CharSequence?): FilterResults {
+            val matches = matchingNames(names, constraint?.toString().orEmpty())
+            return FilterResults().apply {
+                values = matches
+                count = matches.size
+            }
+        }
+
+        override fun publishResults(constraint: CharSequence?, results: FilterResults) {
+            setNotifyOnChange(false)
+            clear()
+            addAll((results.values as List<*>).filterIsInstance<String>())
+            notifyDataSetChanged()
+        }
+    }
+
+    override fun getFilter(): Filter = prefixFilter
 }
 
 private fun EditText.observeEdit(update: () -> Unit) {
