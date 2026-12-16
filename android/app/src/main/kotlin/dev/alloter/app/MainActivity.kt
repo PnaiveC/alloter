@@ -145,17 +145,20 @@ class MainActivity : Activity() {
             isFocusableInTouchMode = true
         }
         val heading = row()
-        heading.addView(title("道具分配助手", 23), LinearLayout.LayoutParams(0, dp(54), 1f))
-        heading.addView(button("主题") { chooseTheme() })
+        heading.addView(title(screen.title, 22), LinearLayout.LayoutParams(0, dp(54), 1f))
+        heading.addView(button("主题") { chooseTheme() }.apply {
+            icon(R.drawable.ic_theme, "主题")
+        }, dp(48), dp(48))
         root.addView(heading)
         body = column()
         root.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
         val bottom = row()
-        bottom.setPadding(0, dp(5), 0, 0)
-        for (tab in listOf(Screen.EDITOR, Screen.ISSUE, Screen.HISTORY, Screen.SETTINGS)) {
-            bottom.weighted(navigationControl(palette, tab.title, screen == tab) { show(tab) }.apply {
+        bottom.setBackgroundColor(palette.card)
+        val icons = listOf(R.drawable.ic_edit, R.drawable.ic_issue, R.drawable.ic_history, R.drawable.ic_settings)
+        for ((index, tab) in listOf(Screen.EDITOR, Screen.ISSUE, Screen.HISTORY, Screen.SETTINGS).withIndex()) {
+            bottom.addView(navigationControl(palette, tab.title, icons[index], screen == tab) { show(tab) }.apply {
                 isEnabled = !busy && !storageError
-            })
+            }, LinearLayout.LayoutParams(0, -2, 1f))
         }
         root.addView(bottom)
         setContentView(root)
@@ -217,12 +220,12 @@ class MainActivity : Activity() {
     }
 
     internal fun addModes() {
-        val switch = row()
-        for (option in Mode.entries) switch.weighted(button(modeName(option), option == mode) {
+        val switch = segments()
+        for (option in Mode.entries) switch.segment(palette, modeName(option), option == mode) {
             mode = option
             issueSlot = null
             render()
-        })
+        }
         body.addView(switch, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
     }
 
