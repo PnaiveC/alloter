@@ -149,7 +149,7 @@ class MainActivity : Activity() {
         heading.addView(button("主题") { chooseTheme() }.apply {
             icon(R.drawable.ic_theme, "主题")
         }, dp(48), dp(48))
-        root.addView(heading)
+        if (screen != Screen.RESULT) root.addView(heading)
         body = column()
         root.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
         val bottom = row()

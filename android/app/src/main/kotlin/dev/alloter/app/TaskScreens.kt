@@ -2,6 +2,7 @@ package dev.alloter.app
 
 import android.app.AlertDialog
 import android.content.Context
+import android.view.Gravity
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -20,14 +21,14 @@ internal fun MainActivity.renderResult() {
     val config = task.config
     val summary = TaskSummary(task, today)
     val header = row()
-    header.addView(button("返回") {
+    header.addView(button("‹ 返回") {
         show(when {
             candidate?.replaceRevision != null -> MainActivity.Screen.ISSUE
             candidate != null -> MainActivity.Screen.EDITOR
             else -> MainActivity.Screen.HISTORY
         })
     })
-    header.weighted(title(if (candidate == null) "已保存方案" else "方案预览"))
+    header.weighted(title(if (candidate == null) "已保存方案" else "方案预览", 20))
     header.addView(button("额度与库存") { showSummary(task) })
     body.addView(header)
     body.addView(detail(task.displayName(this)))
@@ -118,8 +119,8 @@ internal fun MainActivity.renderIssues() {
     }
     val config = task.config
     val heading = row()
-    heading.weighted(title(task.displayName(this)))
-    heading.addView(button("切换任务") { show(MainActivity.Screen.HISTORY) })
+    heading.weighted(title(config.start?.rangeToLabel(checkNotNull(config.end), today) ?: "旧方案", 16))
+    heading.addView(button("切换任务 ⌄") { show(MainActivity.Screen.HISTORY) })
     area.addView(heading)
     if (config.start == null) {
         area.addView(detail("绑定旧方案的活动日期后可记录发放。"))
@@ -127,53 +128,130 @@ internal fun MainActivity.renderIssues() {
         return
     }
     val slot = issueSlot ?: config.initialSlot(today)
+    val bySlot = task.schedule.records.groupBy { it.portion.slot }
     if (mode == Mode.DAILY) {
-        val dates = row()
+        val dates = row().apply { gravity = Gravity.CENTER }
         repeat(config.mode.slots) { day ->
-            val label = config.mode.dayLabel(day, config.start)
-            val control = button(label, day == slot) { issueSlot = day; render(preserveScroll = true) }
-            control.contentDescription = "${config.weekday(day)} ${config.slotDate(day)?.shortDate().orEmpty()}"
-            dates.addView(control, LinearLayout.LayoutParams(dp(40), dp(44)).apply {
-                marginEnd = dp(5)
-                bottomMargin = dp(10)
-            })
+            val date = checkNotNull(config.slotDate(day))
+            val progress = bySlot[day].orEmpty().issueProgress()
+            val caption = if (date == today) "今天" else mode.dayLabel(day, config.start)
+            val control = button("$caption\n${date.dayOfMonth}", day == slot) {
+                issueSlot = day
+                render()
+            }.apply {
+                isSelected = day == slot
+                setPadding(dp(2), dp(4), dp(2), dp(4))
+                textSize = 13f
+                if (!isSelected) setTextColor(palette.subdued)
+                val dot = when {
+                    progress.complete -> palette.item(0)
+                    date < today -> palette.alert
+                    else -> palette.subdued
+                }
+                val marker = rounded(if (isSelected) palette.onAccent else dot, 4)
+                marker.setBounds(0, 0, dp(5), dp(5))
+                compoundDrawablePadding = dp(3)
+                setCompoundDrawables(null, null, null, marker)
+                contentDescription = "${date.shortDate()} ${config.weekday(day)}，已发 ${progress.issued} / ${progress.total}"
+            }
+            dates.addView(control, LinearLayout.LayoutParams(dp(47), -2))
         }
         area.addView(HorizontalScrollView(this).apply {
+            isFillViewport = true
+            isHorizontalScrollBarEnabled = false
             addView(dates)
+            setPadding(0, 0, 0, dp(10))
             post { scrollTo(dates.getChildAt(slot).left - width / 3, 0) }
         })
     }
-    val summary = TaskSummary(task, today)
-    val expired = summary.stock.values.sumOf { it.expired }
-    if (expired > 0) area.addView(detail("$expired 份未发放库存已失效", true))
+    val records = bySlot[slot].orEmpty()
+    val caption = when {
+        mode == Mode.WEEKLY -> "本期发放进度"
+        config.current(slot, today) -> "今日发放进度"
+        else -> "${config.slotDate(slot)?.shortDate()}发放进度"
+    }
+    area.addCard(card(palette).apply { addProgress(caption, records.issueProgress(), palette) })
+    val expired = TaskSummary(task, today).stock.values.sumOf { it.expired }
+    if (expired > 0) area.addView(detail("本期 $expired 份未发放库存已失效", true))
     val names = config.players.associate { it.id to it.name }
+    val groups = records.groupBy { it.portion.itemId }
     config.items.forEachIndexed { index, item ->
         val card = card(palette)
-        card.addView(title("${itemMark(index)}  ${item.name}"))
-        val records = task.schedule.recipients(slot, item.id)
-        if (records.isEmpty()) card.addView(detail("无分配"))
-        for (record in records) {
+        val group = groups[item.id].orEmpty()
+        val progress = group.issueProgress()
+        card.addView(row().apply {
+            val color = palette.item(index)
+            addView(label(itemMark(index), 15, color, true).apply {
+                background = rounded(palette.soft(color), 10)
+                gravity = Gravity.CENTER
+            }, LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(8) })
+            weighted(title(item.name, 16))
+            val summary = when {
+                group.isEmpty() -> "无分配"
+                progress.complete -> "全部完成"
+                else -> "已发 ${progress.issued} / ${progress.total}"
+            }
+            addView(label(summary, 13, if (progress.complete) palette.item(0) else palette.subdued))
+            setPadding(0, 0, 0, dp(8))
+        })
+        for (record in group) {
             val status = record.status(config, today)
             val name = names.getValue(record.portion.playerId)
-            val line = row()
-            val expiredLabel = if (status == IssueStatus.EXPIRED) " · 已失效" else ""
-            line.weighted(detail("$name · 1 份$expiredLabel", status == IssueStatus.EXPIRED))
-            if (record.issuedOn != null) {
-                line.addView(button("✓") {
-                    mutate(keepScroll = true) {
-                        it.changeIssue(task.id, task.revision, record.portion, false, LocalDate.now())
+            card.divider(palette)
+            card.addView(row().apply {
+                weighted(title(name, 15).apply { typeface = android.graphics.Typeface.DEFAULT })
+                addView(detail("1 份"), dp(54), -2)
+                val color = when (status) {
+                    IssueStatus.ISSUED -> palette.item(0)
+                    IssueStatus.EXPIRED -> palette.alert
+                    else -> palette.subdued
+                }
+                val text = when (status) {
+                    IssueStatus.ISSUED -> "✓ 已发"
+                    IssueStatus.PENDING -> "○ 待发"
+                    IssueStatus.PLANNED -> "未到期"
+                    IssueStatus.EXPIRED -> "已失效"
+                }
+                val badge = label(text, 13, color).apply {
+                    gravity = Gravity.CENTER
+                    setPadding(dp(6), dp(5), dp(6), dp(5))
+                    background = rounded(palette.soft(color), 20)
+                }
+                val target = column().apply {
+                    gravity = Gravity.CENTER
+                    minimumHeight = dp(48)
+                    addView(badge, -1, -2)
+                    if (status == IssueStatus.ISSUED) {
+                        contentDescription = "$name 已发，点击撤销"
+                        setOnClickListener {
+                            mutate(keepScroll = true) {
+                                it.changeIssue(task.id, task.revision, record.portion, false, LocalDate.now())
+                            }
+                        }
                     }
-                }.apply {
-                    background = null
-                    setTextColor(palette.item(0))
-                    textSize = 21f
-                    contentDescription = "撤销${name}的发放记录"
-                }, dp(48), dp(48))
-            }
-            card.addView(line)
+                }
+                addView(target, dp(80), -2)
+            })
         }
         area.addCard(card)
     }
+}
+
+private fun LinearLayout.divider(palette: Palette) {
+    addView(android.view.View(context).apply { setBackgroundColor(palette.tint) }, -1, context.dp(1))
+}
+
+private fun LinearLayout.addProgress(caption: String, progress: IssueProgress, palette: Palette) {
+    addView(LinearLayout(context).apply {
+        weighted(context.label(caption, 15, palette.text, true))
+        addView(context.label("${progress.issued} / ${progress.total} 份", 15, palette.item(0), true))
+    })
+    addView(android.widget.ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply {
+        max = progress.total.coerceAtLeast(1)
+        this.progress = progress.issued
+        progressTintList = android.content.res.ColorStateList.valueOf(palette.accent)
+        progressBackgroundTintList = android.content.res.ColorStateList.valueOf(palette.tint)
+    }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.dp(6) })
 }
 
 internal fun MainActivity.renderHistory() {

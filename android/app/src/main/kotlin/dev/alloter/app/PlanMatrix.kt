@@ -32,7 +32,7 @@ internal class PlanMatrix(
     private val assignments = task.schedule.records.groupBy { it.portion.playerId to it.portion.slot }
     private val adjusted = if (task.schedule.targetsAdapted) config.adaptedTargets() else emptyMap()
     private val nameWidth = context.dp(112)
-    private val dayWidth = context.dp(92)
+    private val dayWidth = context.dp(if (config.items.size <= 3) 62 else 92)
     private val totalWidth = context.dp(100)
     private val rowHeight = context.dp(48)
     private val header = MatrixRow(heading = true)
@@ -82,7 +82,7 @@ internal class PlanMatrix(
             ellipsize = TextUtils.TruncateAt.END
         }
         private val days = List(config.mode.slots) { slot ->
-            cell(config.weekday(slot)).apply {
+            cell(config.slotDate(slot)?.let { "${it.dayOfMonth} · ${config.mode.dayLabel(slot, config.start)}" } ?: config.weekday(slot)).apply {
                 if (config.current(slot, today)) {
                     setTextColor(palette.item(0))
                     contentDescription = "${config.weekday(slot)}，今天"
@@ -126,6 +126,9 @@ internal class PlanMatrix(
                     records.forEachIndexed { i, record ->
                         val end = start + letters[i].length
                         setSpan(ForegroundColorSpan(palette.item(itemIndices.getValue(record.portion.itemId))),
+                            start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        val color = palette.item(itemIndices.getValue(record.portion.itemId))
+                        setSpan(android.text.style.BackgroundColorSpan(palette.soft(color)),
                             start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                         if (record.status(config, today) == IssueStatus.EXPIRED) {
                             setSpan(StrikethroughSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)

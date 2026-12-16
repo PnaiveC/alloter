@@ -281,7 +281,7 @@ class OverlayService : Service() {
                 }
                 control.setTextColor(palette.item(index))
                 if (index == type) {
-                    control.background = background(palette.tint, 8)
+                    control.background = background(palette.soft(palette.item(index)), 8)
                     control.isSelected = true
                 }
                 choices.addView(control, dp(34), dp(32))
@@ -323,12 +323,13 @@ class OverlayService : Service() {
             content.addView(line, -1, dp(29))
         }
         val completed = recipients.isNotEmpty() && recipients.all { it.issuedOn != null }
-        val footer = if (completed) "已完成" else "分配完成"
+        val footer = if (completed) "✓ 已完成" else "分配完成"
         layout.addView(button(footer, footer) { complete(saved, day, item.id) }.apply {
             textSize = 14f
             isEnabled = !saving && !completed && recipients.isNotEmpty() && config.current(day, today)
-            setTextColor(if (isEnabled) palette.onAccent else palette.subdued)
-            background = background(if (isEnabled) palette.accent else palette.tint, 8)
+            val color = if (completed) palette.item(0) else palette.subdued
+            setTextColor(if (isEnabled) palette.onAccent else color)
+            background = background(if (isEnabled) palette.accent else palette.soft(color), 10)
         }, -1, dp(36))
     }
 
