@@ -144,13 +144,13 @@ class MainActivity : Activity() {
             setBackgroundColor(palette.background)
             isFocusableInTouchMode = true
         }
-        val heading = row()
+        val heading = row().apply { setPadding(dp(16), 0, dp(8), 0) }
         heading.addView(title(screen.title, 22), LinearLayout.LayoutParams(0, dp(54), 1f))
         heading.addView(button("主题") { chooseTheme() }.apply {
             icon(R.drawable.ic_theme, "主题")
         }, dp(48), dp(48))
         if (screen != Screen.RESULT) root.addView(heading)
-        body = column()
+        body = column().apply { setPadding(dp(16), 0, dp(16), 0) }
         root.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
         val bottom = row()
         bottom.setBackgroundColor(palette.card)
@@ -160,7 +160,7 @@ class MainActivity : Activity() {
                 isEnabled = !busy && !storageError
             }, LinearLayout.LayoutParams(0, -2, 1f))
         }
-        root.addView(bottom)
+        root.addView(bottom, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         setContentView(root)
         root.requestFocus()
         if (Build.VERSION.SDK_INT >= 30) {
@@ -170,13 +170,13 @@ class MainActivity : Activity() {
             root.setOnApplyWindowInsetsListener { view, insets ->
                 val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or
                     WindowInsets.Type.ime())
-                view.setPadding(dp(16) + safe.left, dp(8) + safe.top, dp(16) + safe.right, dp(8) + safe.bottom)
+                view.setPadding(safe.left, dp(8) + safe.top, safe.right, safe.bottom)
                 insets
             }
             root.requestApplyInsets()
         } else {
             root.fitsSystemWindows = true
-            root.setPadding(dp(16), dp(8), dp(16), dp(8))
+            root.setPadding(0, dp(8), 0, 0)
         }
         when {
             busy -> {
@@ -195,22 +195,32 @@ class MainActivity : Activity() {
                 Screen.ISSUE -> renderIssues()
                 Screen.HISTORY -> renderHistory()
                 Screen.RESULT -> renderResult()
-                Screen.SETTINGS -> scrollBody().addCard(card(palette).apply {
-                    addView(title("主题"))
-                    val choices = row()
-                    for (option in ThemeChoice.entries) choices.weighted(
-                        button(option.title, ThemeChoice.read(this@MainActivity) == option) { setAppearance(option) }
-                    )
-                    addView(choices)
-                    addView(title("分配模式名称"))
-                    for (option in Mode.entries) addView(row().apply {
-                        weighted(detail(option.title))
-                        addView(button(modeName(option)) { renameMode(option) })
-                    })
-                })
+                Screen.SETTINGS -> renderSettings()
             }
         }
         restoreScroll(offset)
+    }
+
+    private fun renderSettings() {
+        val area = scrollBody()
+        val current = ThemeChoice.read(this)
+        val choices = segments()
+        for (option in ThemeChoice.entries) {
+            choices.segment(palette, option.title, option == current) { setAppearance(option) }
+        }
+        area.addCard(card(palette).apply {
+            addView(title("外观主题"))
+            addView(choices, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        })
+        area.addCard(card(palette).apply {
+            addView(title("分配模式名称"))
+            for (option in Mode.entries) addView(row().apply {
+                addView(detail(option.title))
+                weighted(button("${modeName(option)}  ›") { renameMode(option) }.apply {
+                    gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                })
+            })
+        })
     }
 
     internal fun show(next: Screen) {
@@ -311,7 +321,9 @@ class MainActivity : Activity() {
                 state = state.copy(tasks = state.tasks.map { task ->
                     latest[task.id]?.takeIf { it.revision > task.revision } ?: task
                 })
-                if (screen == Screen.ISSUE || (screen == Screen.RESULT && preview == null)) render(preserveScroll = true)
+                if (screen == Screen.ISSUE || screen == Screen.HISTORY || (screen == Screen.RESULT && preview == null)) {
+                    render(preserveScroll = true)
+                }
             }
         }
     }

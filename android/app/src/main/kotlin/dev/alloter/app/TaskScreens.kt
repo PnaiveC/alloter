@@ -114,7 +114,7 @@ internal fun MainActivity.renderIssues() {
     val area = scrollBody()
     val task = state.active(mode)
     if (task == null) {
-        area.addView(detail("请先生成并保存${modeName(mode)}任务"))
+        area.addCard(emptyTaskCard("暂无${modeName(mode)}任务"))
         return
     }
     val config = task.config
@@ -145,7 +145,7 @@ internal fun MainActivity.renderIssues() {
                 if (!isSelected) setTextColor(palette.subdued)
                 val dot = when {
                     progress.complete -> palette.item(0)
-                    date < today -> palette.alert
+                    date < today && progress.total > 0 -> palette.alert
                     else -> palette.subdued
                 }
                 val marker = rounded(if (isSelected) palette.onAccent else dot, 4)
@@ -154,7 +154,7 @@ internal fun MainActivity.renderIssues() {
                 setCompoundDrawables(null, null, null, marker)
                 contentDescription = "${date.shortDate()} ${config.weekday(day)}，已发 ${progress.issued} / ${progress.total}"
             }
-            dates.addView(control, LinearLayout.LayoutParams(dp(47), -2))
+            dates.addView(control, LinearLayout.LayoutParams(dp(46), -2))
         }
         area.addView(HorizontalScrollView(this).apply {
             isFillViewport = true
@@ -254,25 +254,52 @@ private fun LinearLayout.addProgress(caption: String, progress: IssueProgress, p
     }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.dp(6) })
 }
 
+private fun MainActivity.emptyTaskCard(caption: String) = card(palette).apply {
+    gravity = Gravity.CENTER
+    addView(title(caption))
+    addView(detail("生成并保存方案后，可在这里查看发放进度。"))
+    addView(button("前往分配助手 ›") { show(MainActivity.Screen.EDITOR) })
+}
+
 internal fun MainActivity.renderHistory() {
     val area = scrollBody()
-    if (state.tasks.isEmpty()) area.addView(detail("暂无历史任务"))
+    if (state.tasks.isEmpty()) area.addCard(emptyTaskCard("暂无历史任务"))
     for (task in state.tasks) {
         val card = card(palette)
-        card.addView(title(task.displayName(this)))
-        card.addView(detail("${task.config.players.size} 名玩家 · ${task.config.items.size} 种道具"))
-        val actions = row()
-        actions.weighted(button("查看") {
-            mode = task.config.mode
-            screen = MainActivity.Screen.RESULT
-            issueSlot = null
-            mutate { it.select(task.id) }
+        val config = task.config
+        val start = config.start
+        val end = config.end
+        val status = when {
+            start == null || end == null -> "未绑定"
+            today < start -> "未开始"
+            today > end -> "已结束"
+            else -> "进行中"
+        }
+        val color = if (start != null && end != null && today in start..end) palette.item(0) else palette.subdued
+        card.addView(row().apply {
+            weighted(title(start?.rangeToLabel(checkNotNull(end), today) ?: "旧方案", 16))
+            addView(label(status, 13, color).apply {
+                background = rounded(palette.soft(color), 16)
+                setPadding(dp(10), dp(4), dp(10), dp(4))
+            })
         })
-        actions.weighted(button("复制") { copyTask(task) })
+        card.addView(detail("${modeName(config.mode)} · ${config.players.size} 名玩家 · ${config.items.size} 种道具").apply {
+            setPadding(dp(2), dp(6), dp(2), dp(12))
+        })
+        card.addProgress("已发放", task.schedule.records.issueProgress(), palette)
+        card.divider(palette)
+        val actions = row()
         actions.weighted(button("删除") {
             confirm("删除此任务？", task.displayName(this), "删除") {
                 mutate("任务已删除") { it.delete(task.id, task.revision) }
             }
+        }.apply { setTextColor(palette.alert) })
+        actions.weighted(button("复制") { copyTask(task) })
+        actions.weighted(button("查看方案 ›") {
+            mode = task.config.mode
+            screen = MainActivity.Screen.RESULT
+            issueSlot = null
+            mutate { it.select(task.id) }
         })
         card.addView(actions)
         area.addCard(card)

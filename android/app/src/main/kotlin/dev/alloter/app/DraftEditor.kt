@@ -50,7 +50,12 @@ internal fun MainActivity.renderEditor() {
             progressTintList = ColorStateList.valueOf(palette.accent)
             progressBackgroundTintList = ColorStateList.valueOf(palette.tint)
         })
-        overview.addView(detail("已保存任务  ·  ${active.config.period()}  ·  $progress%"))
+        val config = active.config
+        val period = config.start?.rangeToLabel(checkNotNull(config.end), today) ?: "未绑定日期"
+        overview.addView(row().apply {
+            weighted(detail("已保存 · $period"))
+            addView(label("$progress%", 14, palette.item(0), true))
+        })
     }
     dates.addView(button(if (mode == Mode.DAILY) "修改日期 ›" else "选择自然周") {
         pickDate(draft.start) {
@@ -156,7 +161,7 @@ internal fun MainActivity.renderEditor() {
     body.addView(button("生成分配方案", true) {
         runCatching { currentDraft().configuration() }.onSuccess { generate(it) }
             .onFailure { message(it.message ?: "配置无效") }
-    }, -1, -2)
+    }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
 }
 
 internal fun MainActivity.copyTask(task: Task, start: LocalDate? = null) {
