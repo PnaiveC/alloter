@@ -159,11 +159,16 @@ internal fun MainActivity.renderIssues() {
             val expiredLabel = if (status == IssueStatus.EXPIRED) " · 已失效" else ""
             line.weighted(detail("$name · 1 份$expiredLabel", status == IssueStatus.EXPIRED))
             if (record.issuedOn != null) {
-                line.addView(button("✓", true) {
+                line.addView(button("✓") {
                     mutate(keepScroll = true) {
                         it.changeIssue(task.id, task.revision, record.portion, false, LocalDate.now())
                     }
-                }.apply { contentDescription = "撤销${name}的发放记录" }, dp(48), -2)
+                }.apply {
+                    background = null
+                    setTextColor(palette.item(0))
+                    textSize = 21f
+                    contentDescription = "撤销${name}的发放记录"
+                }, dp(48), dp(48))
             }
             card.addView(line)
         }
