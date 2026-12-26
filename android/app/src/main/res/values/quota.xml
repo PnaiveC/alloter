@@ -1,0 +1,5 @@
+<resources>
+    <string name="quota_player">%1$s%2$s\n建议 %3$d%4$s</string>
+    <string name="quota_total">总额 %1$d</string>
+    <string name="quota_remaining">总额 %1$d · 已分 %2$d · 剩余 %3$d</string>
+</resources>

@@ -26,7 +26,7 @@ internal fun MainActivity.review(config: TaskConfig) {
             } else ""
             val score = config.source?.takeIf { it.byScore }?.players?.get(index)?.score
             val suffix = if (score == null) "" else " · ${score}分"
-            caption.text = "${player.name}$suffix\n建议 $value$daily"
+            caption.text = getString(R.string.quota_player, player.name, suffix, value, daily)
         }
         updateCaption()
         input.observeEdit(::updateCaption)
@@ -46,17 +46,17 @@ internal fun MainActivity.review(config: TaskConfig) {
     fun refresh() {
         if (updating) return
         val total = config.theoreticalTotal
-        status.text = "总额 $total"
+        status.text = getString(R.string.quota_total, total)
         warning.text = runCatching {
             val current = values()
             val sum = current.values.sum()
-            status.text = "总额 $total · 已分 $sum · 剩余 ${total - sum}"
+            status.text = getString(R.string.quota_remaining, total, sum, total - sum)
             model.confirm(current, !approximate.isChecked)
         }.exceptionOrNull()?.message.orEmpty()
     }
     fun replace(next: Map<Long, Long>) {
         updating = true
-        fields.forEach { (id, input) -> input.setText(next.getValue(id).toString()) }
+        fields.forEach { (id, input) -> input.setText("%d".format(java.util.Locale.ROOT, next.getValue(id))) }
         updating = false
         refresh()
     }
