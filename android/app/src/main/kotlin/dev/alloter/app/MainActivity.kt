@@ -139,6 +139,7 @@ class MainActivity : Activity() {
     internal var refreshOverview: (() -> Unit)? = null
 
     internal fun render(preserveScroll: Boolean = false) {
+        (currentFocus as? android.widget.AutoCompleteTextView)?.clearFocus()
         refreshOverview = null
         val offset = if (preserveScroll) scroll?.scrollY ?: 0 else 0
         scroll = null

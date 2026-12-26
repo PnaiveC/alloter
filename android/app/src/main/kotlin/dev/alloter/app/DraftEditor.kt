@@ -122,17 +122,17 @@ internal fun MainActivity.renderEditor() {
 
     area.addCard(items)
 
-    val names = savedPlayerNames(getSharedPreferences("players", 0).getString("names", "").orEmpty())
+    fun addPlayer() {
+        val current = currentDraft()
+        val id = (current.players.maxOfOrNull { it.id } ?: 0) + 1
+        edit(current.copy(players = current.players + PlayerInput(id, nextPlayerName(current.players), "1")))
+    }
     val people = card(palette)
     people.addView(row().apply {
         weighted(title("人员目标"))
-        addView(button("常用名单") { editPlayerNames(names) },
+        addView(button("常用名单") { currentFocus?.clearFocus(); editPlayerNames(playerNames()) },
             LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) })
-        addView(button("＋ 添加玩家") {
-            val current = currentDraft()
-            val id = (current.players.maxOfOrNull { it.id } ?: 0) + 1
-            edit(current.copy(players = current.players + PlayerInput(id, nextPlayerName(current.players), "1")))
-        })
+        addView(button("＋ 添加玩家") { addPlayer() })
     })
     people.addView(row().apply {
         weighted(button("按分数分配", draft.byScore) { edit(currentDraft().copy(byScore = true)) })
@@ -154,7 +154,15 @@ internal fun MainActivity.renderEditor() {
             setText(player.name, false)
             setSelectAllOnFocus(true)
             threshold = 1
-            if (names.isNotEmpty()) setAdapter(PlayerNameAdapter(this@renderEditor, names))
+            setAdapter(PlayerNameAdapter(this@renderEditor))
+            var original = player.name
+            setOnFocusChangeListener { _, focused ->
+                val value = text.toString()
+                if (!focused && value != original) {
+                    rememberPlayers(listOf(value))
+                    original = value
+                }
+            }
         }
         val quota = field(unit, if (draft.byScore) player.score else player.quota, numeric = true)
         for (input in listOf(name, quota)) input.apply {
@@ -196,6 +204,7 @@ internal fun MainActivity.renderEditor() {
             }, dp(48), dp(48))
         })
     }
+    if (draft.players.isNotEmpty()) people.addView(button("＋ 添加玩家") { addPlayer() })
     area.addCard(people)
     body.addView(button("预览与微调额度", true) {
         currentFocus?.clearFocus()
@@ -270,11 +279,22 @@ private fun MainActivity.editPlayerNames(names: List<String>) {
     }.show()
 }
 
-private class PlayerNameAdapter(context: android.content.Context, names: List<String>) :
+private fun android.content.Context.playerNames() =
+    savedPlayerNames(getSharedPreferences("players", 0).getString("names", "").orEmpty())
+
+private fun MainActivity.rememberPlayers(entered: List<String>) {
+    val saved = playerNames()
+    val updated = rememberNames(saved, entered)
+    if (updated != saved) {
+        getSharedPreferences("players", 0).edit().putString("names", updated.joinToString("\n")).apply()
+    }
+}
+
+private class PlayerNameAdapter(context: android.content.Context) :
     ArrayAdapter<String>(context, android.R.layout.simple_dropdown_item_1line) {
     private val prefixFilter = object : Filter() {
         override fun performFiltering(constraint: CharSequence?): FilterResults {
-            val matches = matchingNames(names, constraint?.toString().orEmpty())
+            val matches = matchingNames(context.playerNames(), constraint?.toString().orEmpty())
             return FilterResults().apply {
                 values = matches
                 count = matches.size
@@ -360,6 +380,7 @@ private fun MainActivity.batchPlayers(draft: TaskDraft) {
         runCatching { draft.appendPlayers(input.text.toString()) }.onFailure {
             input.error = it.message
         }.onSuccess {
+            rememberPlayers(it.players.drop(draft.players.size).map { player -> player.name })
             dialog.dismiss()
             edit(it)
         }

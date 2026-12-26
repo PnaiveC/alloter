@@ -11,7 +11,11 @@ internal fun savedPlayerNames(text: String): List<String> =
     text.lines().map { it.trim() }.filter { it.isNotEmpty() }.distinct()
 
 internal fun matchingNames(names: List<String>, prefix: String): List<String> =
-    if (prefix.isBlank()) emptyList() else names.filter { it.startsWith(prefix, ignoreCase = true) }
+    if (prefix.isBlank() || names.any { it.equals(prefix.trim(), ignoreCase = true) }) emptyList()
+    else names.filter { it.startsWith(prefix, ignoreCase = true) }
+
+internal fun rememberNames(saved: List<String>, entered: List<String>): List<String> =
+    (saved + entered.map { it.trim() }.filter { it.isNotEmpty() && !it.matches(Regex("玩家[0-9]+")) }).distinct()
 
 internal fun TaskDraft.appendPlayers(text: String): TaskDraft {
     val names = players.mapTo(hashSetOf()) { it.name.trim() }
