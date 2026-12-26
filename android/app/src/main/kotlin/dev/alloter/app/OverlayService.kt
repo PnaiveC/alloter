@@ -80,6 +80,11 @@ class OverlayService : Service() {
     private var taskId: String? = null
     private lateinit var palette: Palette
     private var expanded = false
+    private var undo: IssueUndo? = null
+    private val expireUndo = Runnable {
+        undo = null
+        requestDraw()
+    }
     private var day = 0
     private var type = 0
     private var positionX = 1f
@@ -167,6 +172,7 @@ class OverlayService : Service() {
             val key = if (next.config.mode == Mode.DAILY) "overlayItem" else "weeklyItem"
             type = prefs.getInt(key, 0).coerceIn(next.config.items.indices)
         }
+        if (undo?.matches(next) == false) undo = null
         task = next
         return true
     }
@@ -275,16 +281,19 @@ class OverlayService : Service() {
         if (config.items.size > 1) {
             val choices = row()
             for ((index, item) in config.items.withIndex()) {
-                val control = button(itemMark(index), item.name) {
+                val done = saved.schedule.recipients(day, item.id).issueProgress().complete
+                val mark = itemMark(index) + if (done) "✓" else ""
+                val control = button(mark, item.name + if (done) "，已完成" else "") {
                     type = index
                     select()
                 }
                 control.setTextColor(palette.item(index))
                 if (index == type) {
-                    control.background = background(palette.tint, 8)
+                    control.background = background(palette.soft(palette.item(index)), 8)
                     control.isSelected = true
                 }
-                choices.addView(control, dp(34), dp(32))
+                control.textSize = 14f
+                choices.addView(control, dp(40), dp(32))
             }
             layout.addView(HorizontalScrollView(windowContext).apply {
                 isHorizontalScrollBarEnabled = false
@@ -315,7 +324,7 @@ class OverlayService : Service() {
                 ellipsize = TextUtils.TruncateAt.END
                 gravity = Gravity.CENTER_VERTICAL
             }
-            val amount = label("1 份", 12, palette.subdued).apply {
+            val amount = label(if (recipient.issuedOn != null) "✓ 已发" else "1 份", 12, palette.subdued).apply {
                 gravity = Gravity.CENTER_VERTICAL
             }
             line.addView(name, LinearLayout.LayoutParams(0, -1, 1f))
@@ -323,32 +332,71 @@ class OverlayService : Service() {
             content.addView(line, -1, dp(29))
         }
         val completed = recipients.isNotEmpty() && recipients.all { it.issuedOn != null }
-        val footer = if (completed) "已完成" else "分配完成"
-        layout.addView(button(footer, footer) { complete(saved, day, item.id) }.apply {
+        val current = config.current(day, today)
+        val footer = when {
+            completed && current && saved.nextPending(day, type) == null ->
+                if (config.mode == Mode.DAILY) "今日已发完" else "本周已发完"
+            completed -> "✓ 已完成"
+            !current -> if (config.expired(day, today)) "已失效" else "未到期"
+            else -> "长按确认"
+        }
+        val actions = row()
+        val action = IssueUndo(saved, day, type)
+        actions.addView(button(footer, "${item.name}，$footer") {
+            Toast.makeText(this, "长按确认发放", Toast.LENGTH_SHORT).show()
+        }.apply {
             textSize = 14f
-            isEnabled = !saving && !completed && recipients.isNotEmpty() && config.current(day, today)
-            setTextColor(if (isEnabled) palette.onAccent else palette.subdued)
-            background = background(if (isEnabled) palette.accent else palette.tint, 8)
-        }, -1, dp(36))
+            isEnabled = !saving && !completed && recipients.isNotEmpty() && current
+            setOnLongClickListener {
+                saveIssue(action, false)
+                true
+            }
+            val color = if (completed) palette.item(0) else palette.subdued
+            setTextColor(if (isEnabled) palette.onAccent else color)
+            background = background(if (isEnabled) palette.accent else palette.soft(color), 10)
+        }, LinearLayout.LayoutParams(0, dp(36), 1f))
+        undo?.takeIf { it.slot == day && current && it.matches(saved) }?.let { previous ->
+            actions.addView(button("撤销${itemMark(previous.index)}", "撤销${config.items[previous.index].name}") {
+                if (undo === previous) saveIssue(previous, true)
+            }.apply {
+                textSize = 13f
+                isEnabled = !saving
+            }, dp(56), dp(36))
+        }
+        layout.addView(actions)
     }
 
-    private fun complete(saved: Task, slot: Int, itemId: Long) {
+    private fun saveIssue(action: IssueUndo, reverting: Boolean) {
         if (saving) return
+        val (saved, slot, index) = action
+        val itemId = saved.config.items[index].id
         saving = true
         requestDraw()
         writer.execute {
             val result = runCatching {
-                files.update { it.completeIssue(saved.id, saved.revision, slot, itemId, LocalDate.now()) }
+                files.update {
+                    if (reverting) action.applyTo(it, LocalDate.now())
+                    else it.completeIssue(saved.id, saved.revision, slot, itemId, LocalDate.now())
+                }
             }
             android.os.Handler(android.os.Looper.getMainLooper()).post {
                 saving = false
                 if (result.isSuccess) onIssueSaved?.invoke()
-                if (root != null) {
-                    result.onFailure {
-                        Toast.makeText(this, it.message ?: "保存失败，请重试", Toast.LENGTH_SHORT).show()
+                if (root == null || !refreshTask()) return@post
+                val latest = task ?: return@post
+                result.onFailure {
+                    Toast.makeText(this, it.message ?: "保存失败，请重试", Toast.LENGTH_SHORT).show()
+                }.onSuccess { state ->
+                    if (latest.id != saved.id || latest != state.task(saved.id)) return@onSuccess
+                    handler.removeCallbacks(expireUndo)
+                    undo = if (reverting) null else action
+                    if (!reverting) handler.postDelayed(expireUndo, 6000)
+                    if (day == slot && (reverting || type == index)) {
+                        type = if (reverting) index else latest.nextPending(slot, index) ?: index
+                        select()
                     }
-                    if (refreshTask()) requestDraw()
                 }
+                requestDraw()
             }
         }
     }

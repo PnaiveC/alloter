@@ -22,65 +22,93 @@ internal fun MainActivity.renderEditor() {
     fun currentDraft() = state.drafts[draft.mode] ?: draft
     val last = draft.start.plusDays(if (mode == Mode.DAILY) 7 else 6)
     val overview = card(palette)
-    overview.addView(detail("${draft.start.year}年${draft.start.shortDate()}—${last.shortDate()}"))
+    val dates = row()
+    dates.weighted(title(draft.start.rangeToLabel(last, today), 16))
+    area.addView(dates)
     val active = state.active(mode)
-    val summary = active?.let { TaskSummary(it, today) }
     val metrics = row()
     val targetFormat = java.text.NumberFormat.getIntegerInstance().apply { isGroupingUsed = false }
-    val targetTotal = title(targetFormat.format(draft.players.sumOf { parseQuota(it.quota) ?: 0 }), 24)
+    val targetTotal = title(targetFormat.format(draft.players.sumOf { parseQuota(it.quota) ?: 0 }), 24).apply { gravity = Gravity.CENTER }
+    val delivered = title(targetFormat.format(0), 24).apply { gravity = Gravity.CENTER }
     val values = listOf(
-        "理论总额度" to STOCK_PER_SLOT * draft.personalLimit,
-        "目标总额度" to draft.players.sumOf { parseQuota(it.quota) ?: 0 },
-        "已发放额度" to (summary?.issued ?: 0)
+        "理论总额度" to title(targetFormat.format(STOCK_PER_SLOT * draft.personalLimit), 24),
+        "目标总额度" to targetTotal,
+        "已发放额度" to delivered
     )
-    values.forEachIndexed { index, (name, value) ->
+    values.forEach { (name, value) ->
         metrics.weighted(column().apply {
-            addView(detail(name))
-            addView(if (index == 1) targetTotal
-                else title(value.toString(), 24).apply { if (index == 0) setTextColor(palette.item(0)) })
+            addView(detail(name).apply { gravity = Gravity.CENTER }, -1, -2)
+            addView(value.apply { gravity = Gravity.CENTER }, -1, -2)
         })
     }
     overview.addView(metrics)
-    if (active != null && summary != null) {
-        val progress = (100.0 * summary.issued / active.config.theoreticalTotal).toInt()
-        overview.addView(ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            this.progress = progress
+    if (active != null) {
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             progressTintList = ColorStateList.valueOf(palette.accent)
             progressBackgroundTintList = ColorStateList.valueOf(palette.tint)
+        }
+        overview.addView(bar)
+        val config = active.config
+        val period = config.start?.rangeToLabel(checkNotNull(config.end), today) ?: "未绑定日期"
+        val percent = label("", 14, palette.item(0), true)
+        overview.addView(row().apply {
+            weighted(detail("已保存 · $period"))
+            addView(percent)
         })
-        overview.addView(detail("已保存任务  ·  ${active.config.period()}  ·  $progress%"))
+        val pending = detail("")
+        overview.addView(pending)
+        val slot = config.initialSlot(today)
+        if (config.current(slot, today)) {
+            pending.setOnClickListener {
+                issueSlot = slot
+                show(MainActivity.Screen.ISSUE)
+            }
+        }
+        refreshOverview = {
+            val task = state.task(active.id)
+            val issued = TaskSummary(task, today).issued
+            delivered.text = targetFormat.format(issued)
+            bar.progress = (100.0 * issued / config.theoreticalTotal).toInt()
+            percent.text = java.text.NumberFormat.getPercentInstance().format(bar.progress / 100.0)
+            val scope = if (mode == Mode.DAILY) "今日" else "本周"
+            val records = task.schedule.records.filter { it.portion.slot == slot }
+            val remaining = records.filter { it.issuedOn == null }.groupingBy { it.portion.itemId }.eachCount()
+            pending.text = when {
+                config.start == null -> "绑定日期后查看待发"
+                !config.current(slot, today) -> if (config.expired(slot, today)) "任务已结束" else "任务未开始"
+                records.isEmpty() -> "${scope}无安排"
+                remaining.isEmpty() -> "${scope}已全部发放 ✓"
+                else -> "${scope}待发 ${remaining.values.sum()} 份 ›  " + config.items.mapNotNull { item ->
+                    remaining[item.id]?.let { "${item.name} × $it" }
+                }.joinToString("、")
+            }
+        }
+        refreshOverview?.invoke()
     }
-    val dates = row()
-    dates.weighted(button(if (mode == Mode.DAILY) "修改起始日期" else "选择自然周") {
+    dates.addView(button(if (mode == Mode.DAILY) "修改日期 ›" else "选择自然周") {
         pickDate(draft.start) {
             edit(currentDraft().copy(start = if (draft.mode == Mode.WEEKLY) draft.mode.normalize(it) else it))
         }
     })
-    if (mode == Mode.WEEKLY) dates.weighted(button("沿用上周配置") { previousWeek(currentDraft()) })
-    if (active != null && mode == Mode.DAILY) {
-        dates.weighted(button("查看已保存方案") { show(MainActivity.Screen.RESULT) })
-    }
-    overview.addView(dates)
-    if (active != null && mode == Mode.WEEKLY) {
-        overview.addView(button("查看已保存方案") { show(MainActivity.Screen.RESULT) })
-    }
+    if (active != null || mode == Mode.WEEKLY) overview.addView(row().apply {
+        if (mode == Mode.WEEKLY) weighted(button("沿用上周配置") { previousWeek(currentDraft()) })
+        if (active != null) weighted(button("查看已保存方案") { show(MainActivity.Screen.RESULT) })
+    })
     area.addCard(overview)
 
     val items = card(palette)
     items.addView(row().apply {
         addView(title("道具配置"), LinearLayout.LayoutParams(0, -2, 1f))
-        addView(button("添加道具") { editItem(currentDraft(), null) })
+        addView(button("＋ 添加道具") { editItem(currentDraft(), null) })
     })
     draft.items.forEachIndexed { index, item ->
         val amount = (parseQuota(item.weight) ?: 0) * draft.mode.slots * STOCK_PER_SLOT
         items.addView(editorRow(
-            item.name.ifBlank { "未命名道具" }, "单份 ${item.weight} 额度  ·  每时段 5 份", amount.toString(), index
+            item.name.ifBlank { "未命名道具" }, "单份 ${item.weight} 额度  ·  每时段 5 份", "$amount  ›", index
         ) { editItem(currentDraft(), item) })
     }
-    area.addCard(items)
-
-    area.addCard(card(palette).apply {
-        addView(detail("当前优化策略"))
+    items.addView(row().apply {
+        weighted(title("优化策略", 15))
         addView(button(draft.strategy.title) {
             AlertDialog.Builder(this@renderEditor).setTitle("优化策略").setSingleChoiceItems(
                 Strategy.entries.map { it.title }.toTypedArray(), draft.strategy.ordinal
@@ -91,24 +119,27 @@ internal fun MainActivity.renderEditor() {
         })
     })
 
+    area.addCard(items)
+
     val names = savedPlayerNames(getSharedPreferences("players", 0).getString("names", "").orEmpty())
     val people = card(palette)
     people.addView(row().apply {
         weighted(title("人员目标"))
         addView(button("常用名单") { editPlayerNames(names) },
             LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) })
-        addView(button("添加玩家") {
+        addView(button("＋ 添加玩家") {
             val current = currentDraft()
             val id = (current.players.maxOfOrNull { it.id } ?: 0) + 1
             edit(current.copy(players = current.players + PlayerInput(id, nextPlayerName(current.players), "1")))
         })
     })
+    people.addView(button("批量添加玩家") { batchPlayers(currentDraft()) })
     people.addView(detail(if (draft.personalLimit == 0L) "添加道具后可设置目标额度"
         else "目标 0–${draft.personalLimit}，填 0 不参与分配"))
     people.addView(row().apply {
         weighted(detail("玩家名称"))
-        addView(detail("目标额度"), dp(92), -2)
-        addView(android.view.View(this@renderEditor), dp(54), 1)
+        addView(detail("目标额度").apply { gravity = Gravity.CENTER }, dp(80), -2)
+        addView(android.view.View(this@renderEditor), dp(48), 1)
     })
     draft.players.forEach { player ->
         val name = AutoCompleteTextView(this).apply {
@@ -120,6 +151,19 @@ internal fun MainActivity.renderEditor() {
             if (names.isNotEmpty()) setAdapter(PlayerNameAdapter(this@renderEditor, names))
         }
         val quota = field("目标额度", player.quota, numeric = true)
+        for (input in listOf(name, quota)) input.apply {
+            textSize = 15f
+            setTextColor(palette.text)
+            setHintTextColor(palette.subdued)
+            gravity = if (input == quota) Gravity.CENTER else Gravity.START or Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(9), dp(10), dp(9))
+            background = android.graphics.drawable.StateListDrawable().apply {
+                addState(intArrayOf(android.R.attr.state_focused), rounded(palette.background, 9).apply {
+                    setStroke(dp(1), palette.accent)
+                })
+                addState(intArrayOf(), rounded(palette.background, 9))
+            }
+        }
         fun savePlayer() {
             val current = currentDraft()
             val next = current.copy(players = current.players.map {
@@ -131,20 +175,22 @@ internal fun MainActivity.renderEditor() {
         name.observeEdit(::savePlayer)
         quota.observeEdit(::savePlayer)
         people.addView(row().apply {
-            setPadding(0, dp(4), 0, dp(4))
             weighted(name)
-            addView(quota, LinearLayout.LayoutParams(dp(86), -2).apply { marginEnd = dp(6) })
+            addView(quota, LinearLayout.LayoutParams(dp(80), -2))
             addView(button("删除") {
                 val current = currentDraft()
                 edit(current.copy(players = current.players.filterNot { it.id == player.id }))
-            }.apply { contentDescription = "删除玩家 ${player.name}" })
+            }.apply {
+                setTextColor(palette.subdued)
+                icon(R.drawable.ic_trash, "删除玩家 ${player.name}")
+            }, dp(48), dp(48))
         })
     }
     area.addCard(people)
     body.addView(button("生成分配方案", true) {
         runCatching { currentDraft().configuration() }.onSuccess { generate(it) }
             .onFailure { message(it.message ?: "配置无效") }
-    }, -1, -2)
+    }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
 }
 
 internal fun MainActivity.copyTask(task: Task, start: LocalDate? = null) {
@@ -250,7 +296,7 @@ private fun MainActivity.editorRow(
     setPadding(0, dp(4), 0, dp(4))
     foreground = RippleDrawable(ColorStateList.valueOf(0x22008776), null, rounded(palette.tint, 10))
     if (index != null) addView(label(itemMark(index), 16, palette.item(index), true).apply {
-        background = rounded(palette.tint, 10)
+        background = rounded(palette.soft(palette.item(index)), 10)
         gravity = Gravity.CENTER
     }, LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginEnd = dp(8) })
     weighted(column().apply {
@@ -285,4 +331,26 @@ private fun MainActivity.editDialog(
     if (remove != null) builder.setNeutralButton("删除") { _, _ -> remove() }
     val dialog = builder.show()
     dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { if (save()) dialog.dismiss() }
+}
+
+private fun MainActivity.batchPlayers(draft: TaskDraft) {
+    val input = EditText(this).apply {
+        hint = "小明 3\n小雨 0\n阿白"
+        minLines = 4
+        maxLines = 8
+        gravity = Gravity.TOP or Gravity.START
+    }
+    val dialog = AlertDialog.Builder(this).setTitle("批量添加玩家").setView(column().apply {
+        setPadding(dp(20), dp(8), dp(20), dp(8))
+        addView(detail("每行一人，姓名和额度用空格、逗号或制表符分隔。省略额度默认 1，追加到当前名单。"))
+        addView(input)
+    }).setNegativeButton("取消", null).setPositiveButton("追加", null).show()
+    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+        runCatching { draft.appendPlayers(input.text.toString()) }.onFailure {
+            input.error = it.message
+        }.onSuccess {
+            dialog.dismiss()
+            edit(it)
+        }
+    }
 }

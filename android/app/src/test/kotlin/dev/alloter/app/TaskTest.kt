@@ -179,4 +179,15 @@ class TaskTest {
             Strategy.RELATIVE -> listOf(relatives.max(), relatives.sum(), sum)
         }
     }
+
+    @Test
+    fun issueProgressCountsPortionsAndTracksUndo() {
+        val first = Distribution(Portion(0, 1, 1), monday)
+        val second = Distribution(Portion(0, 2, 1), monday)
+        assertFalse(emptyList<Distribution>().issueProgress().complete)
+        assertTrue(listOf(first, second).issueProgress().complete)
+        val partial = listOf(first, second.copy(issuedOn = null)).issueProgress()
+        assertEquals(IssueProgress(1, 2), partial)
+        assertFalse(partial.complete)
+    }
 }
