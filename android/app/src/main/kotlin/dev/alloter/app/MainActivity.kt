@@ -136,7 +136,10 @@ class MainActivity : Activity() {
         }
     }
 
+    internal var refreshOverview: (() -> Unit)? = null
+
     internal fun render(preserveScroll: Boolean = false) {
+        refreshOverview = null
         val offset = if (preserveScroll) scroll?.scrollY ?: 0 else 0
         scroll = null
         today = LocalDate.now()
@@ -321,6 +324,7 @@ class MainActivity : Activity() {
                 state = state.copy(tasks = state.tasks.map { task ->
                     latest[task.id]?.takeIf { it.revision > task.revision } ?: task
                 })
+                refreshOverview?.invoke()
                 if (screen == Screen.ISSUE || screen == Screen.HISTORY || (screen == Screen.RESULT && preview == null)) {
                     render(preserveScroll = true)
                 }

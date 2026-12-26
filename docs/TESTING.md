@@ -1,5 +1,12 @@
 # Android 验收
 
+## 1.2.2 · 2026-12-16
+
+- 基于 `fix` 的 `c73db6e`，包含玩家名称补全、零目标分配和发放布局优化。已核对包名 `dev.alloter.app`、版本 1.2.2（`versionCode=5`）。
+- JDK 17 离线 Release 构建成功，强制重跑单测 20 项全部通过。Release Lint 0 错误，1 条 Kotlin 插件更新提示。
+- `artifacts/alloter-v1.2.2-android.apk` 为 96,308 字节，低于 3,000,000 字节上限。文件 SHA-256 为 `7bb178345dd27dbfa94c50027c070dc18f9b73e35eb54c1d60ecf9972c16e20b`。
+- apksigner 验证 1.2.1 和 1.2.2 的 v2 签名均通过，证书 SHA-256 均为 `6f943dcfe40545513eca484ba875c2dfdb41df7cb2572611b91e5ee9237858d6`。本轮未实测覆盖安装和设备交互。
+
 ## fix · 2026-12-12
 
 - JDK 17 下 20 项 Release 单元测试通过，覆盖零目标玩家保留与禁发、正目标人数不足、默认名避重、名单去重和前缀匹配。Lint 无错误，1 条 Kotlin 插件版本更新提示。

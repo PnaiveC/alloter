@@ -79,6 +79,43 @@ class TaskStateTest {
         assertEquals(5, again.task(task.id).schedule.records.count { it.issuedOn != null })
     }
 
+    @Test fun batchPlayersChecksWholeInputAndKeepsExistingIds() {
+        val draft = TaskDraft.example(Mode.DAILY, today)
+        val next = draft.appendPlayers("甲 0\n乙，2\n丙\t1\n丁")
+        assertEquals(draft.players, next.players.take(draft.players.size))
+        assertEquals(listOf("0", "2", "1", "1"), next.players.takeLast(4).map { it.quota })
+        next.configuration()
+        for (text in listOf("", "甲\n甲", "甲 -1", "甲 99999", "甲,abc", draft.players.first().name)) {
+            assertTrue(runCatching { draft.appendPlayers(text) }.isFailure)
+        }
+    }
+
+    @Test fun quickUndoOnlyRestoresNewlyConfirmedAndRejectsStaleRevision() {
+        val initial = create(TaskState(), TaskDraft.example(Mode.DAILY, today).copy(start = today), "a")
+        val first = initial.task("a").schedule.records.first { it.portion.slot == 0 }.portion
+        val partial = initial.changeIssue("a", 1, first, true, today)
+        val task = partial.task("a")
+        val index = task.config.items.indexOfFirst { it.id == first.itemId }
+        val undo = IssueUndo(task, 0, index)
+        val done = partial.completeIssue("a", task.revision, 0, first.itemId, today)
+        val restored = undo.applyTo(done, today)
+        assertEquals(task.schedule, restored.task("a").schedule)
+        assertTrue(runCatching { undo.applyTo(restored, today) }.isFailure)
+        assertTrue(runCatching { undo.applyTo(done, today.plusDays(1)) }.isFailure)
+    }
+
+    @Test fun nextPendingWrapsAndStopsAtSlotBoundary() {
+        val draft = TaskDraft.example(Mode.DAILY, today).copy(start = today)
+        var task = create(TaskState(), draft, "a").task("a")
+        val items = task.config.items
+        assertTrue(items.size > 1)
+        for (i in items.lastIndex downTo 1) task = task.completeIssue(0, items[i].id, today)
+        assertEquals(0, task.nextPending(0, 1))
+        task = task.completeIssue(0, items.first().id, today)
+        assertNull(task.nextPending(0, 0))
+        assertEquals(1, task.nextPending(1, 0))
+    }
+
     private fun create(state: TaskState, draft: TaskDraft, id: String): TaskState {
         val config = draft.configuration()
         val task = Task(id, 0, config, optimizeSchedule(config, today))
