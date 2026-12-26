@@ -65,6 +65,9 @@ class TaskTest {
         assertEquals(listOf("Alpha Beta"), matchingNames(names, "al"))
         assertTrue(matchingNames(names, "Beta").isEmpty())
         assertTrue(matchingNames(names, "").isEmpty())
+        assertTrue(matchingNames(names + "小王子", "小王").isEmpty())
+        assertTrue(matchingNames(names, "alpha beta").isEmpty())
+        assertEquals(names + "甲", rememberNames(names, listOf(" 甲 ", "甲", "小王", "玩家1", " ")))
     }
 
     @Test fun undersizedRosterAndIndivisibleQuota() {
