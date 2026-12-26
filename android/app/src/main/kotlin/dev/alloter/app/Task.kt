@@ -38,7 +38,8 @@ internal data class TaskDraft(
     val start: LocalDate,
     val items: List<ItemInput>,
     val players: List<PlayerInput>,
-    val strategy: Strategy = Strategy.BALANCED
+    val strategy: Strategy = Strategy.BALANCED,
+    val byScore: Boolean = false
 ) {
     val personalLimit: Long
         get() = mode.slots * items.sumOf { (it.weight.toIntOrNull() ?: 0).coerceAtLeast(0).toLong() }
@@ -56,11 +57,17 @@ internal data class TaskDraft(
         val savedPlayers = players.mapIndexed { index, player ->
             val name = player.name.trim()
             require(name.isNotEmpty()) { "请填写第 ${index + 1} 名玩家的名称" }
+            if (byScore) {
+                val score = parseQuota(player.score)
+                require(score != null && score >= 0) { "${name}的分数须为非负整数" }
+                return@mapIndexed Participant(player.id, name, score)
+            }
             val target = parseQuota(player.quota)?.takeIf { it in 0..limit }
             require(target != null) { "${name}的目标额度须为 0 至 $limit 的整数" }
             Participant(player.id, name, target)
         }
-        val config = TaskConfig(mode, start, savedItems, savedPlayers, strategy)
+        val raw = TaskConfig(mode, start, savedItems, savedPlayers, strategy, source = this)
+        val config = if (byScore) raw.withTargets(raw.split(raw.theoreticalTotal)) else raw
         validateConfig(config)?.let { throw IllegalArgumentException(it) }
         return config
     }
@@ -84,7 +91,8 @@ internal data class TaskConfig(
     val items: List<Item>,
     val players: List<Participant>,
     val strategy: Strategy,
-    val imported: Boolean = false
+    val imported: Boolean = false,
+    val source: TaskDraft? = null
 ) {
     val end: LocalDate? get() = start?.plusDays(if (mode == Mode.DAILY) 7 else 6)
     val personalLimit: Long get() = mode.slots * items.sumOf { it.weight.toLong() }
@@ -102,7 +110,7 @@ internal data class TaskConfig(
         (start?.let { DAYS.between(it, today) } ?: legacySlot.toLong())
             .coerceIn(0, mode.slots - 1L).toInt()
 
-    fun copyDraft(today: LocalDate): TaskDraft = TaskDraft(
+    fun copyDraft(today: LocalDate): TaskDraft = source?.copy(start = mode.defaultStart(today)) ?: TaskDraft(
         mode, mode.defaultStart(today),
         items.map { ItemInput(it.id, it.name, it.weight.toString()) },
         players.map { PlayerInput(it.id, it.name, it.target.toString()) },
@@ -177,8 +185,15 @@ internal fun validateFullAllocation(config: TaskConfig, today: LocalDate, schedu
 // exceeding anyone's theoretical limit. These targets guide the optimizer only.
 internal fun TaskConfig.adaptedTargets(): Map<Long, Long> {
     if (players.sumOf { it.target } == theoreticalTotal) return players.associate { it.id to it.target }
+    return split(theoreticalTotal)
+}
+
+internal fun TaskConfig.withTargets(values: Map<Long, Long>) =
+    copy(players = players.map { it.copy(target = values.getValue(it.id)) })
+
+internal fun TaskConfig.split(amount: Long): Map<Long, Long> {
     val targets = players.associateTo(linkedMapOf()) { it.id to 0L }
-    var remaining = theoreticalTotal
+    var remaining = amount
     var candidates = players.filter { it.target > 0 }
     val cap = BigInteger.valueOf(personalLimit)
     while (candidates.isNotEmpty()) {

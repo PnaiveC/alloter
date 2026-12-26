@@ -60,7 +60,13 @@ internal fun MainActivity.renderResult() {
     val actions = row()
     if (candidate != null) {
         actions.weighted(button(if (candidate.replaceRevision == null) "保存分配任务" else "保存重新优化方案", true) {
-            mutate("方案已保存") { it.commit(candidate, LocalDate.now()) }
+            fun save() = mutate("方案已保存") { it.commit(candidate, LocalDate.now()) }
+            val differences = config.players.mapNotNull { player ->
+                val actual = summary.projected[player.id] ?: 0L
+                if (actual == player.target) null else "${player.name}  ${player.target} → $actual"
+            }
+            if (differences.isEmpty()) save()
+            else confirm("确认采用近似方案？", differences.joinToString("\n"), "确认保存", ::save)
         })
     } else {
         if (config.start == null) actions.weighted(button("绑定活动日期") { bindDate(task) })

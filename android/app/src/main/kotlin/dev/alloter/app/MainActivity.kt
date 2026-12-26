@@ -262,7 +262,10 @@ class MainActivity : Activity() {
         }
     }
 
-    internal fun generate(config: TaskConfig, previous: Task? = null) {
+    internal fun generate(
+        config: TaskConfig, previous: Task? = null, strict: Boolean = false,
+        onFailure: ((String) -> Unit)? = null
+    ) {
         val date = LocalDate.now()
         getSystemService(android.view.inputmethod.InputMethodManager::class.java)
             .hideSoftInputFromWindow(body.windowToken, 0)
@@ -274,13 +277,14 @@ class MainActivity : Activity() {
                 TaskPreview(
                     Task(previous?.id ?: UUID.randomUUID().toString(), previous?.revision ?: 0, config, schedule),
                     date, previous?.revision
-                )
+                ).also { if (strict) it.task.requireExact(date) }
             }
             onScreen {
                 busy = false
                 result.onSuccess { preview = it; screen = Screen.RESULT }
-                    .onFailure { message(it.message ?: "无法生成方案") }
+                    .onFailure { if (onFailure == null) message(it.message ?: "无法生成方案") }
                 render()
+                result.exceptionOrNull()?.let { onFailure?.invoke(it.message ?: "无法生成方案") }
                 if (overlayRefreshPending) refreshOverlayRecords()
             }
         }

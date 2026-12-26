@@ -16,7 +16,7 @@ internal fun matchingNames(names: List<String>, prefix: String): List<String> =
 internal fun TaskDraft.appendPlayers(text: String): TaskDraft {
     val names = players.mapTo(hashSetOf()) { it.name.trim() }
     var id = players.maxOfOrNull { it.id } ?: 0L
-    val limit = personalLimit
+    val limit = if (byScore) Long.MAX_VALUE else personalLimit
     val separator = Regex("""\s*[,，\t]\s*|\s+""")
     val rows = text.lines().mapIndexedNotNull { index, raw ->
         if (raw.isBlank()) return@mapIndexedNotNull null
@@ -26,8 +26,8 @@ internal fun TaskDraft.appendPlayers(text: String): TaskDraft {
         val name = parts.first()
         require(names.add(name)) { "$line 玩家重名：$name" }
         val quota = parseQuota(parts.getOrNull(1) ?: "1")
-        require(quota != null && quota in 0..limit) { "$line 额度须为 0–$limit 的整数" }
-        PlayerInput(++id, name, quota.toString())
+        require(quota != null && quota in 0..limit) { "$line 输入须为 0–$limit 的整数" }
+        if (byScore) PlayerInput(++id, name, "1", quota.toString()) else PlayerInput(++id, name, quota.toString())
     }
     require(rows.isNotEmpty()) { "请至少输入一名玩家" }
     return copy(players = players + rows)

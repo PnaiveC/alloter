@@ -18,7 +18,8 @@ import java.time.LocalDate
 internal fun MainActivity.renderEditor() {
     addModes()
     val area = scrollBody()
-    val draft = state.drafts[mode] ?: TaskDraft.example(mode, today)
+    val draft = state.drafts[mode] ?: TaskDraft.example(mode, today).copy(byScore = true)
+    val unit = if (draft.byScore) "分数" else "额度"
     fun currentDraft() = state.drafts[draft.mode] ?: draft
     val last = draft.start.plusDays(if (mode == Mode.DAILY) 7 else 6)
     val overview = card(palette)
@@ -28,11 +29,11 @@ internal fun MainActivity.renderEditor() {
     val active = state.active(mode)
     val metrics = row()
     val targetFormat = java.text.NumberFormat.getIntegerInstance().apply { isGroupingUsed = false }
-    val targetTotal = title(targetFormat.format(draft.players.sumOf { parseQuota(it.quota) ?: 0 }), 24).apply { gravity = Gravity.CENTER }
+    val targetTotal = title(targetFormat.format(draft.players.sumOf { (parseQuota(if (draft.byScore) it.score else it.quota) ?: 0L).toBigInteger() }), 24).apply { gravity = Gravity.CENTER }
     val delivered = title(targetFormat.format(0), 24).apply { gravity = Gravity.CENTER }
     val values = listOf(
         "理论总额度" to title(targetFormat.format(STOCK_PER_SLOT * draft.personalLimit), 24),
-        "目标总额度" to targetTotal,
+        (if (draft.byScore) "总分数" else "目标总额度") to targetTotal,
         "已发放额度" to delivered
     )
     values.forEach { (name, value) ->
@@ -133,12 +134,17 @@ internal fun MainActivity.renderEditor() {
             edit(current.copy(players = current.players + PlayerInput(id, nextPlayerName(current.players), "1")))
         })
     })
+    people.addView(row().apply {
+        weighted(button("按分数分配", draft.byScore) { edit(currentDraft().copy(byScore = true)) })
+        weighted(button("手动指定额度", !draft.byScore) { edit(currentDraft().copy(byScore = false)) })
+    })
     people.addView(button("批量添加玩家") { batchPlayers(currentDraft()) })
-    people.addView(detail(if (draft.personalLimit == 0L) "添加道具后可设置目标额度"
+    people.addView(detail(if (draft.byScore) "按分数占比分配，填 0 不参与分配"
+        else if (draft.personalLimit == 0L) "添加道具后可设置目标额度"
         else "目标 0–${draft.personalLimit}，填 0 不参与分配"))
     people.addView(row().apply {
         weighted(detail("玩家名称"))
-        addView(detail("目标额度").apply { gravity = Gravity.CENTER }, dp(80), -2)
+        addView(detail(unit).apply { gravity = Gravity.CENTER }, dp(80), -2)
         addView(android.view.View(this@renderEditor), dp(48), 1)
     })
     draft.players.forEach { player ->
@@ -150,7 +156,7 @@ internal fun MainActivity.renderEditor() {
             threshold = 1
             if (names.isNotEmpty()) setAdapter(PlayerNameAdapter(this@renderEditor, names))
         }
-        val quota = field("目标额度", player.quota, numeric = true)
+        val quota = field(unit, if (draft.byScore) player.score else player.quota, numeric = true)
         for (input in listOf(name, quota)) input.apply {
             textSize = 15f
             setTextColor(palette.text)
@@ -167,9 +173,13 @@ internal fun MainActivity.renderEditor() {
         fun savePlayer() {
             val current = currentDraft()
             val next = current.copy(players = current.players.map {
-                if (it.id == player.id) it.copy(name = name.text.toString(), quota = quota.text.toString()) else it
+                when {
+                    it.id != player.id -> it
+                    draft.byScore -> it.copy(name = name.text.toString(), score = quota.text.toString())
+                    else -> it.copy(name = name.text.toString(), quota = quota.text.toString())
+                }
             })
-            targetTotal.text = targetFormat.format(next.players.sumOf { parseQuota(it.quota) ?: 0 })
+            targetTotal.text = targetFormat.format(next.players.sumOf { (parseQuota(if (draft.byScore) it.score else it.quota) ?: 0L).toBigInteger() })
             edit(next, redraw = false)
         }
         name.observeEdit(::savePlayer)
@@ -187,8 +197,9 @@ internal fun MainActivity.renderEditor() {
         })
     }
     area.addCard(people)
-    body.addView(button("生成分配方案", true) {
-        runCatching { currentDraft().configuration() }.onSuccess { generate(it) }
+    body.addView(button("预览与微调额度", true) {
+        currentFocus?.clearFocus()
+        runCatching { currentDraft().configuration().also { checkInputs(it, today) } }.onSuccess { review(it) }
             .onFailure { message(it.message ?: "配置无效") }
     }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
 }
@@ -281,7 +292,7 @@ private class PlayerNameAdapter(context: android.content.Context, names: List<St
     override fun getFilter(): Filter = prefixFilter
 }
 
-private fun EditText.observeEdit(update: () -> Unit) {
+internal fun EditText.observeEdit(update: () -> Unit) {
     addTextChangedListener(object : TextWatcher {
         override fun beforeTextChanged(value: CharSequence?, start: Int, count: Int, after: Int) = Unit
         override fun onTextChanged(value: CharSequence?, start: Int, before: Int, count: Int) = update()
@@ -308,7 +319,7 @@ private fun MainActivity.editorRow(
     isFocusable = true
 }
 
-private fun MainActivity.field(description: String, value: String, numeric: Boolean = false) =
+internal fun MainActivity.field(description: String, value: String, numeric: Boolean = false) =
     EditText(this).apply {
         hint = description
         setSingleLine()
@@ -342,7 +353,7 @@ private fun MainActivity.batchPlayers(draft: TaskDraft) {
     }
     val dialog = AlertDialog.Builder(this).setTitle("批量添加玩家").setView(column().apply {
         setPadding(dp(20), dp(8), dp(20), dp(8))
-        addView(detail("每行一人，姓名和额度用空格、逗号或制表符分隔。省略额度默认 1，追加到当前名单。"))
+        addView(detail("每行一人，姓名和${if (draft.byScore) "分数" else "额度"}用空格、逗号或制表符分隔。省略数值默认 1，追加到当前名单。"))
         addView(input)
     }).setNegativeButton("取消", null).setPositiveButton("追加", null).show()
     dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {

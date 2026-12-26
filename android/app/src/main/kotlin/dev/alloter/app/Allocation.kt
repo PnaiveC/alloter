@@ -6,7 +6,7 @@ internal const val STOCK_PER_SLOT = 5
 internal const val TOTAL_STOCK = DAY_COUNT * ITEM_COUNT * STOCK_PER_SLOT
 internal const val MAX_QUOTA = DAY_COUNT * ITEM_COUNT
 
-internal data class PlayerInput(val id: Long, val name: String, val quota: String)
+internal data class PlayerInput(val id: Long, val name: String, val quota: String, val score: String = "1")
 
 internal data class Draft(val items: List<String>, val players: List<PlayerInput>) {
     val total: Long get() = players.sumOf { parseQuota(it.quota) ?: 0L }

@@ -57,13 +57,14 @@ private fun JSONObject.decodeState(): TaskState {
 private fun TaskDraft.encode() = JSONObject()
     .put("mode", mode.name).put("start", start.toString()).put("strategy", strategy.name)
     .put("items", JSONArray(items.map { named(it.id, it.name).put("weight", it.weight) }))
-    .put("players", JSONArray(players.map { named(it.id, it.name).put("target", it.quota) }))
+    .put("players", JSONArray(players.map { named(it.id, it.name).put("target", it.quota).put("score", it.score) }))
+    .put("byScore", byScore)
 
 private fun JSONObject.decodeDraft() = TaskDraft(
     Mode.valueOf(getString("mode")), LocalDate.parse(getString("start")),
     getJSONArray("items").rows().map { ItemInput(it.getLong("id"), it.getString("name"), it.getString("weight")) },
-    getJSONArray("players").rows().map { PlayerInput(it.getLong("id"), it.getString("name"), it.getString("target")) },
-    Strategy.valueOf(getString("strategy"))
+    getJSONArray("players").rows().map { PlayerInput(it.getLong("id"), it.getString("name"), it.getString("target"), it.optString("score", "1")) },
+    Strategy.valueOf(getString("strategy")), optBoolean("byScore")
 )
 
 private fun Task.encode() = JSONObject()
@@ -72,6 +73,7 @@ private fun Task.encode() = JSONObject()
     .put("strategy", config.strategy.name).put("imported", config.imported)
     .put("items", JSONArray(config.items.map { named(it.id, it.name).put("weight", it.weight) }))
     .put("players", JSONArray(config.players.map { named(it.id, it.name).put("target", it.target) }))
+    .put("source", config.source?.encode())
     .put("budgetReached", schedule.budgetReached)
     .put("targetsAdapted", schedule.targetsAdapted)
     .put("records", JSONArray(schedule.records.map {
@@ -84,7 +86,7 @@ private fun JSONObject.decodeTask(): Task {
         Mode.valueOf(getString("mode")), dateOrNull("start"),
         getJSONArray("items").rows().map { Item(it.getLong("id"), it.getString("name"), it.getInt("weight")) },
         getJSONArray("players").rows().map { Participant(it.getLong("id"), it.getString("name"), it.getLong("target")) },
-        Strategy.valueOf(getString("strategy")), getBoolean("imported")
+        Strategy.valueOf(getString("strategy")), getBoolean("imported"), optJSONObject("source")?.decodeDraft()
     )
     val schedule = Schedule(getJSONArray("records").rows().map {
         Distribution(Portion(it.getInt("slot"), it.getLong("itemId"), it.getLong("playerId")), it.dateOrNull("issuedOn"))
